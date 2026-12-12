@@ -144,6 +144,8 @@ def authorized_approvers() -> frozenset[str]:
 def normalize_approver(name: str) -> str:
     n = (name or "").strip().lower()
     allowed = authorized_approvers()
+    if n == "karen" and "karan" in allowed:
+        n = "karan"
     if not n or n not in allowed:
         display = ", ".join(sorted(a for a in allowed if a != "karen")) or "karan, navasini"
         raise PermissionError(

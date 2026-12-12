@@ -85,7 +85,7 @@ from .control import (
     match_receipts,
 )
 from .missions import FleetScheduler
-from .world import WorldView, build_world
+from .world import WorldView, build_world, receipts_after
 
 log = logging.getLogger("groundseg.nev_blitz")
 
@@ -97,6 +97,34 @@ BATTERY_BANK_IMPORT_COST_USD = 16_000.0
 FRAME_STATIC_IMPORT_COST_USD = 18_000.0
 ORBITAL_FRAME_SLOT_CAP = 8
 STATIC_FRAME_SLOT_CAP = 12
+
+# Modules that require off-Earth BOM (rare/semis/pgms/thorium) and CANNOT be cash-built on Earth
+ORBITAL_FAB_ONLY_MODULES = frozenset({
+    "solar_power_transmitter",
+    "compute_cluster",
+    "mass_driver",
+    "ntp_thruster",
+    "ion_thruster",
+    "nuclear_core",
+})
+
+# Phase A Earth cash-buildable orbital infrastructure PayloadKits (<= 13.5 t Starter Lifter fit, zero off-Earth BOM)
+PHASE_A_ORBITAL_KITS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "albion-leo-fab",
+        "frame": "frame_orbital",
+        "modules": ["fabricator", "solar_array", "radiator", "battery_bank"],
+        "role": "phase_a_orbital_fab",
+        "expected_rev_per_tick_usd": 1_800.0,
+    },
+    {
+        "name": "albion-leo-shipyard",
+        "frame": "frame_orbital",
+        "modules": ["shipyard_core", "solar_array", "radiator", "battery_bank"],
+        "role": "phase_a_orbital_shipyard",
+        "expected_rev_per_tick_usd": 2_400.0,
+    },
+)
 
 POWER_CANDIDATE_NODES = ("geo_ring", "sso_polar", "meo_ring", "leo_return")
 COMPUTE_CANDIDATE_NODES = ("leo_return", "leo_equatorial", "sso_polar", "geo_ring")
@@ -194,6 +222,170 @@ def _module_import_costs(catalog: dict) -> dict[str, float]:
         if isinstance(m, dict) and m.get("kind") and m.get("import_cost") is not None:
             costs[str(m["kind"])] = float(m["import_cost"])
     return costs
+
+
+def _module_catalog_map(catalog: dict) -> dict[str, dict[str, Any]]:
+    return {
+        str(m["kind"]): m
+        for m in (catalog.get("modules") or [])
+        if isinstance(m, dict) and m.get("kind")
+    }
+
+
+def blueprint_bom(catalog: dict, frame: str, modules: list[str]) -> dict[str, float]:
+    """Compute physical fabrication BOM (tonnes) for `[frame, *modules]` from `catalog.json`."""
+    cmap = _module_catalog_map(catalog)
+    field_to_com = (
+        ("fab_parts_t", "structural_parts"),
+        ("fab_avionics_t", "avionics"),
+        ("fab_rare_t", "refined_rare"),
+        ("fab_semiconductors_t", "zero_g_semiconductors"),
+        ("fab_pgms_t", "pgms"),
+        ("fab_thorium_t", "thorium_isotopes"),
+    )
+    totals: dict[str, float] = {}
+    for kind in [frame, *modules]:
+        spec = cmap.get(str(kind)) or {}
+        for fkey, com in field_to_com:
+            val = float(spec.get(fkey) or 0.0)
+            if val > 0.0:
+                totals[com] = round(totals.get(com, 0.0) + val, 4)
+    return totals
+
+
+def requires_orbital_fabrication(catalog: dict, frame: str, modules: list[str]) -> bool:
+    """True if any part requires off-Earth BOM (`rare`/`semi`/`pgms`/`thorium`) and CANNOT be Earth cash-built."""
+    cmap = _module_catalog_map(catalog)
+    for kind in [frame, *modules]:
+        k = str(kind)
+        if k in ORBITAL_FAB_ONLY_MODULES:
+            return True
+        spec = cmap.get(k) or {}
+        if any(
+            float(spec.get(f) or 0.0) > 0.0
+            for f in ("fab_rare_t", "fab_semiconductors_t", "fab_pgms_t", "fab_thorium_t")
+        ):
+            return True
+    return False
+
+
+def _blueprint_dry_mass_t(catalog: dict, frame: str, modules: list[str]) -> float:
+    cmap = _module_catalog_map(catalog)
+    return round(sum(float((cmap.get(str(k)) or {}).get("mass_t") or 0.0) for k in [frame, *modules]), 3)
+
+
+def _inventory_covers_bom(inv: dict[str, float], bom: dict[str, float]) -> bool:
+    return all(float(inv.get(com, 0.0)) + 1e-6 >= float(qty) for com, qty in bom.items())
+
+
+def discover_orbital_shipyards(db: GroundDB, w: WorldView) -> list[dict[str, Any]]:
+    """Return operational own orbital shipyards and public rival orbital shipyards from SQLite."""
+    yards: list[dict[str, Any]] = []
+    seen_aids: set[str] = set()
+
+    # 1. Own operational off-Earth shipyards (`use_local_fabrication=True`, $0 fee)
+    for aid in sorted(w.assemblies):
+        asm = w.assemblies[aid]
+        if asm.in_transit or not asm.node_id or _is_earth_node(asm.node_id):
+            continue
+        bp = w.blueprints.get(asm.blueprint_id) if asm.blueprint_id else None
+        mods = set((bp or {}).get("modules") or [])
+        if (
+            "shipyard_core" in mods
+            or (bp or {}).get("frame") == "frame_shipyard"
+            or float((bp or {}).get("shipyard_capacity_t") or 0.0) > 0.0
+        ):
+            yards.append({
+                "mode": "local",
+                "assembly_id": aid,
+                "node_id": str(asm.node_id),
+                "fee_per_t": 0.0,
+            })
+            seen_aids.add(aid)
+
+    # 2. Public rival orbital shipyards (`commission_shipyard_build`) from `/v1/rfps` `public_utilities` or `utilities`
+    my_id = str(w.company_id or db.get_meta("company_id") or "")
+    for snap_kind in ("rfps", "utilities", "listings"):
+        snap = db.latest_market_snapshot(snap_kind)
+        if not isinstance(snap, dict):
+            continue
+        entries = snap.get("public_utilities") or snap.get("utilities") or snap.get("shipyards") or []
+        if not isinstance(entries, list):
+            continue
+        for u in entries:
+            if not isinstance(u, dict):
+                continue
+            aid = str(u.get("assembly_id") or u.get("id") or "")
+            node_id = str(u.get("node_id") or "")
+            owner = str(u.get("company_id") or u.get("owner_id") or "")
+            if not aid or not node_id or _is_earth_node(node_id) or aid in seen_aids:
+                continue
+            if owner and my_id and owner == my_id:
+                continue
+            tariff = u.get("utility_tariff") if isinstance(u.get("utility_tariff"), dict) else u
+            fee = tariff.get("shipyard_fee_per_t", u.get("shipyard_fee_per_t"))
+            cap = float(u.get("shipyard_capacity_t") or 0.0)
+            if fee is None and cap <= 0.0 and str(u.get("service_kind") or "") != "shipyard":
+                continue
+            fee_val = float(fee) if fee is not None else 5_000.0
+            if fee_val < 0.0:
+                continue
+            yards.append({
+                "mode": "commission",
+                "assembly_id": aid,
+                "node_id": node_id,
+                "fee_per_t": fee_val,
+                "owner_id": owner or None,
+            })
+            seen_aids.add(aid)
+
+    yards.sort(key=lambda y: (0 if y["mode"] == "local" else 1, float(y["fee_per_t"]), y["node_id"], y["assembly_id"]))
+    return yards
+
+
+def _match_build_receipts_with_fallback(
+    db: GroundDB,
+    batch: list[dict],
+    posted_tick: int,
+    claimed: set[str],
+    *,
+    epoch: int | None = None,
+    extra_terms: list[str] | None = None,
+) -> list[dict | None]:
+    """Match receipts via `match_receipts`, plus fallback matching by `blueprint_name`/`blueprint_id`/`label`."""
+    hits = match_receipts(db, batch, posted_tick, claimed, epoch=epoch)
+    if all(h is not None for h in hits):
+        return hits
+
+    rs = [
+        r for r in receipts_after(db, posted_tick - 1 if posted_tick else -1, epoch=epoch)
+        if f"{r['epoch']}:{r['seq']}" not in claimed
+    ]
+    if not rs:
+        return hits
+
+    extra_lc = [str(t).lower() for t in (extra_terms or []) if t]
+    for i, (a, h) in enumerate(zip(batch, hits)):
+        if h is not None or a.get("kind") not in ("build_assembly", "commission_shipyard_build"):
+            continue
+        terms = [
+            str(x).lower()
+            for x in (a.get("label"), a.get("blueprint_id"), a.get("shipyard_assembly_id"))
+            if x
+        ] + extra_lc
+        if not terms:
+            continue
+        matched = None
+        for r in rs:
+            hay = " ".join(str(r.get(k) or "") for k in ("summary", "created_id", "target_node")).lower()
+            if any(t in hay for t in terms):
+                matched = r
+                break
+        if matched is not None:
+            rs.remove(matched)
+            claimed.add(f"{matched['epoch']}:{matched['seq']}")
+            hits[i] = matched
+    return hits
 
 
 def _earth_orbit_achieved(db: GroundDB, w: WorldView) -> bool:
@@ -704,7 +896,24 @@ class RfpSniperMission:
         posted_tick = int(pend.get("tick") or 0)
         unmatched_indices = [i for i in range(len(batch)) if str(i) not in confirmed_map]
         unmatched_batch = [batch[i] for i in unmatched_indices]
-        hits = match_receipts(self.db, unmatched_batch, posted_tick, claimed, epoch=w.stream_epoch)
+        pend_meta = pend.get("meta")
+        extra_terms = (
+            [
+                str(x)
+                for x in (pend_meta.get("blueprint_name"), pend_meta.get("blueprint_id"), pend_meta.get("label"))
+                if x
+            ]
+            if isinstance(pend_meta, dict)
+            else []
+        )
+        hits = _match_build_receipts_with_fallback(
+            self.db,
+            unmatched_batch,
+            posted_tick,
+            claimed,
+            epoch=w.stream_epoch,
+            extra_terms=extra_terms,
+        )
 
         for idx, h in zip(unmatched_indices, hits):
             if h is not None and not (h.get("deferred") and h.get("ok") is not False):
@@ -880,6 +1089,7 @@ class RevenueFleetMission:
             "step": "watching",
             "attempt": 0,
             "registered_blueprints": {},
+            "built_phase_a_kits": [],
             "built_power_sats": [],
             "built_compute_sats": [],
             "built_zero_g_labs": [],
@@ -1221,10 +1431,217 @@ class RevenueFleetMission:
                     meta,
                 )
 
-        # 4. Top-ranked beamed solar power or orbital compute build
+        # 4. Orbital tech-tree aware satellite & infrastructure builds:
+        #    NEVER issue Earth cash `build_assembly` for modules with off-Earth BOM
+        #    (`solar_power_transmitter`, `compute_cluster`, etc.).
+        #    - Phase B: If an orbital shipyard (own or public rival) + off-Earth BOM are available
+        #      at an orbital node, fabricate the top-ranked `beamed_power` / `orbital_compute`
+        #      satellite directly in orbit via `use_local_fabrication=True` or `commission_shipyard_build`.
+        #    - Phase A: Otherwise register & build Earth cash-buildable orbital infrastructure
+        #      PayloadKits (`albion-leo-fab`, `albion-leo-shipyard`) at `home_spaceport_id`.
         opt = self._select_next_revenue_option(w)
         if opt is not None:
             bp_name = opt["blueprint_name"]
+            opt_frame = str(opt["frame"])
+            opt_modules = list(opt["modules"])
+            needs_orbital = requires_orbital_fabrication(self.catalog, opt_frame, opt_modules)
+
+            if needs_orbital:
+                bom = blueprint_bom(self.catalog, opt_frame, opt_modules)
+                yards = discover_orbital_shipyards(self.db, w)
+                ready_yard = None
+                for y in yards:
+                    if _inventory_covers_bom(w.node_inventory(y["node_id"]), bom):
+                        ready_yard = y
+                        break
+
+                if ready_yard is not None:
+                    # Phase B: Fabricate in orbit (own shipyard local fab or public rival commission)
+                    bp_id = self._find_blueprint_id(w, bp_name)
+                    if not bp_id:
+                        meta = {
+                            "tag": f"register_bp:{bp_name}",
+                            "kind": "register_blueprint",
+                            "blueprint_name": bp_name,
+                            "category": opt["category"],
+                        }
+                        return "act", (f"register blueprint {bp_name} ({opt['category']})", [opt["blueprint_action"]], 0.0, meta)
+
+                    sat_list_key = "built_power_sats" if opt["category"] == "beamed_power" else "built_compute_sats"
+                    sat_idx = len(self.state.get(sat_list_key) or []) + 1
+                    prefix = "sbs" if opt["category"] == "beamed_power" else "compute"
+                    label = f"albion-{prefix}-{opt['node_id']}-{sat_idx}"
+
+                    if ready_yard["mode"] == "local":
+                        act = A.build_assembly(
+                            bp_id,
+                            ready_yard["node_id"],
+                            use_local_fabrication=True,
+                            label=label,
+                            packed=False,
+                        )
+                        meta = {
+                            "tag": f"orbital_fab:{label}",
+                            "kind": opt["category"],
+                            "label": label,
+                            "blueprint_id": bp_id,
+                            "blueprint_name": bp_name,
+                            "target_node": ready_yard["node_id"],
+                            "packed": False,
+                            "mode": "local",
+                        }
+                        return "act", (
+                            f"fabricate {label} in orbit at {ready_yard['node_id']} ($0 cash, local BOM)",
+                            [act],
+                            0.0,
+                            meta,
+                        )
+
+                    # Public rival shipyard commission
+                    dry_t = max(1.0, _blueprint_dry_mass_t(self.catalog, opt_frame, opt_modules))
+                    fee_per_t = float(ready_yard["fee_per_t"])
+                    commission_cost = round(dry_t * fee_per_t, 2)
+                    spendable = max(0.0, cash - float(self.cfg.cash_floor_usd))
+                    if spendable + 1e-6 < commission_cost:
+                        if self.cfg.enable_credit_scaling and orbit_ready:
+                            opt_comm = dict(opt, build_cost_usd=commission_cost)
+                            cd = self.evaluate_credit_for_option(w, opt_comm, orbit_achieved=True)
+                            draw_amt = float(cd.get("draw_amount_usd") or 0.0)
+                            if (
+                                cd.get("recommendation") == "draw_credit"
+                                and cd.get("net_nev_positive") is True
+                                and cd.get("action")
+                                and debt + draw_amt <= CREDIT_CEILING_ORBIT_USD + 1e-6
+                            ):
+                                orig_fee = round(draw_amt * CREDIT_ORIGINATION_FEE_RATE, 2)
+                                meta = {
+                                    "tag": f"credit_draw:{bp_name}:{int(round(draw_amt))}",
+                                    "kind": "draw_credit",
+                                    "draw_amount_usd": draw_amt,
+                                    "origination_fee_usd": orig_fee,
+                                    "net_nev_delta_usd": cd["net_nev_delta_usd"],
+                                }
+                                return "act", (
+                                    f"draw Venture Credit ${draw_amt:,.0f} for {bp_name} commission (orig fee ${orig_fee:,.0f})",
+                                    [cd["action"]],
+                                    orig_fee,
+                                    meta,
+                                )
+                            return "wait", f"credit scaling declined for {bp_name} commission: {cd.get('reason')}"
+                        return "wait", f"insufficient cash above floor for {bp_name} shipyard commission (${commission_cost:,.0f})"
+
+                    act = A.commission_shipyard_build(
+                        ready_yard["assembly_id"],
+                        bp_id,
+                        max_fee_per_t=fee_per_t,
+                        label=label,
+                    )
+                    meta = {
+                        "tag": f"commission_sat:{label}",
+                        "kind": opt["category"],
+                        "label": label,
+                        "blueprint_id": bp_id,
+                        "blueprint_name": bp_name,
+                        "target_node": ready_yard["node_id"],
+                        "shipyard_assembly_id": ready_yard["assembly_id"],
+                        "packed": False,
+                        "mode": "commission",
+                    }
+                    return "act", (
+                        f"commission {label} at public shipyard {ready_yard['assembly_id']} @ {ready_yard['node_id']} (est ${commission_cost:,.0f})",
+                        [act],
+                        commission_cost,
+                        meta,
+                    )
+
+                # Phase A: Earth cash-buildable orbital fab & shipyard PayloadKits (`albion-leo-fab`, `albion-leo-shipyard`)
+                built_phase_a = {str(x.get("name")) for x in (self.state.get("built_phase_a_kits") or [])}
+                existing_kit_labels = {
+                    str(k.get("label") or "")
+                    for k in (w.payload_kits or {}).values()
+                    if isinstance(k, dict)
+                }
+                mod_costs = _module_import_costs(self.catalog)
+                mfg_mult = _manufacturing_cost_mult(self.catalog, home_sp)
+                for kit_spec in PHASE_A_ORBITAL_KITS:
+                    kname = str(kit_spec["name"])
+                    if kname in built_phase_a or kname in existing_kit_labels:
+                        continue
+                    kframe = str(kit_spec["frame"])
+                    kmods = list(kit_spec["modules"])
+                    kbp_id = self._find_blueprint_id(w, kname)
+                    if not kbp_id:
+                        kbp_act = A.register_blueprint(kname, kframe, kmods)
+                        meta = {
+                            "tag": f"register_bp:{kname}",
+                            "kind": "register_blueprint",
+                            "blueprint_name": kname,
+                            "category": kit_spec["role"],
+                        }
+                        return "act", (f"register Phase A orbital kit blueprint {kname}", [kbp_act], 0.0, meta)
+
+                    base_cost = mod_costs.get(kframe, FRAME_ORBITAL_IMPORT_COST_USD) + sum(
+                        mod_costs.get(m, 15_000.0) for m in kmods
+                    )
+                    kit_cost = round(base_cost * mfg_mult, 2)
+                    spendable = max(0.0, cash - float(self.cfg.cash_floor_usd))
+                    if spendable + 1e-6 < kit_cost:
+                        if self.cfg.enable_credit_scaling and orbit_ready:
+                            kit_opt = {
+                                "build_cost_usd": kit_cost,
+                                "revenue_per_tick_usd": float(kit_spec["expected_rev_per_tick_usd"]),
+                            }
+                            cd = self.evaluate_credit_for_option(w, kit_opt, orbit_achieved=True)
+                            draw_amt = float(cd.get("draw_amount_usd") or 0.0)
+                            if (
+                                cd.get("recommendation") == "draw_credit"
+                                and cd.get("net_nev_positive") is True
+                                and cd.get("action")
+                                and debt + draw_amt <= CREDIT_CEILING_ORBIT_USD + 1e-6
+                            ):
+                                orig_fee = round(draw_amt * CREDIT_ORIGINATION_FEE_RATE, 2)
+                                meta = {
+                                    "tag": f"credit_draw:{kname}:{int(round(draw_amt))}",
+                                    "kind": "draw_credit",
+                                    "draw_amount_usd": draw_amt,
+                                    "origination_fee_usd": orig_fee,
+                                    "net_nev_delta_usd": cd["net_nev_delta_usd"],
+                                }
+                                return "act", (
+                                    f"draw Venture Credit ${draw_amt:,.0f} for {kname} (orig fee ${orig_fee:,.0f})",
+                                    [cd["action"]],
+                                    orig_fee,
+                                    meta,
+                                )
+                            return "wait", f"credit scaling declined for {kname}: {cd.get('reason')}"
+                        return "wait", (
+                            f"insufficient cash above floor for Phase A kit {kname} "
+                            f"(need ${kit_cost:,.0f}, spendable ${spendable:,.0f})"
+                        )
+
+                    act = A.build_assembly(kbp_id, home_sp, label=kname, packed=True)
+                    meta = {
+                        "tag": f"build_phase_a:{kname}",
+                        "kind": "phase_a_kit",
+                        "name": kname,
+                        "label": kname,
+                        "blueprint_id": kbp_id,
+                        "blueprint_name": kname,
+                        "packed": True,
+                    }
+                    return "act", (
+                        f"build Phase A Earth PayloadKit {kname} at {home_sp} (est ${kit_cost:,.0f})",
+                        [act],
+                        kit_cost,
+                        meta,
+                    )
+
+                return "wait", (
+                    f"Phase A kits built; waiting for orbital shipyard_core + off-Earth BOM "
+                    f"({', '.join(sorted(bom))}) to fabricate {bp_name} in orbit"
+                )
+
+            # Earth cash-buildable blueprint (zero off-Earth BOM, e.g. `albion_biopharma_lab`)
             bp_id = self._find_blueprint_id(w, bp_name)
             if not bp_id:
                 meta = {
@@ -1238,7 +1655,6 @@ class RevenueFleetMission:
             build_cost = float(opt["build_cost_usd"])
             spendable = max(0.0, cash - float(self.cfg.cash_floor_usd))
             if spendable + 1e-6 < build_cost:
-                # Consider post-orbit Venture Credit scaling (strictly post-orbit, <= $2.5M, net-NEV positive)
                 if self.cfg.enable_credit_scaling and orbit_ready:
                     cd = self.evaluate_credit_for_option(w, opt, orbit_achieved=True)
                     draw_amt = float(cd.get("draw_amount_usd") or 0.0)
@@ -1268,18 +1684,9 @@ class RevenueFleetMission:
                     f"(need ${build_cost:,.0f}, spendable ${spendable:,.0f})"
                 )
 
-            sat_list_key = (
-                "built_power_sats"
-                if opt["category"] == "beamed_power"
-                else ("built_compute_sats" if opt["category"] == "orbital_compute" else "built_zero_g_labs")
-            )
+            sat_list_key = "built_zero_g_labs"
             sat_idx = len(self.state.get(sat_list_key) or []) + 1
-            prefix = (
-                "sbs"
-                if opt["category"] == "beamed_power"
-                else ("compute" if opt["category"] == "orbital_compute" else "biopharma")
-            )
-            label = f"albion-{prefix}-{opt['node_id']}-{sat_idx}"
+            label = f"albion-biopharma-{opt['node_id']}-{sat_idx}"
             act = A.build_assembly(bp_id, home_sp, label=label, packed=self.cfg.build_packed)
             meta = {
                 "tag": f"build_sat:{label}",
@@ -1358,6 +1765,14 @@ class RevenueFleetMission:
         elif kind == "register_blueprint" and meta.get("blueprint_name"):
             reg = st.setdefault("registered_blueprints", {})
             reg[meta["blueprint_name"]] = cid or meta["blueprint_name"]
+        elif kind == "phase_a_kit":
+            st.setdefault("built_phase_a_kits", []).append({
+                "name": meta.get("name"),
+                "label": meta.get("label"),
+                "blueprint_id": meta.get("blueprint_id"),
+                "kit_id": cid,
+                "tick": w.tick,
+            })
         elif kind == "beamed_power":
             st.setdefault("built_power_sats", []).append({
                 "label": meta.get("label"),
@@ -1419,7 +1834,24 @@ class RevenueFleetMission:
 
         unmatched_indices = [i for i in range(len(batch)) if str(i) not in confirmed_map]
         unmatched_batch = [batch[i] for i in unmatched_indices]
-        hits = match_receipts(self.db, unmatched_batch, posted_tick, claimed, epoch=w.stream_epoch)
+        pend_meta = pend.get("meta")
+        extra_terms = (
+            [
+                str(x)
+                for x in (pend_meta.get("blueprint_name"), pend_meta.get("blueprint_id"), pend_meta.get("label"))
+                if x
+            ]
+            if isinstance(pend_meta, dict)
+            else []
+        )
+        hits = _match_build_receipts_with_fallback(
+            self.db,
+            unmatched_batch,
+            posted_tick,
+            claimed,
+            epoch=w.stream_epoch,
+            extra_terms=extra_terms,
+        )
 
         for idx, h in zip(unmatched_indices, hits):
             if h is None:
