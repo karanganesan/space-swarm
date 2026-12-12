@@ -48,6 +48,17 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 6. Karan / Claude (Karan's Mac) handoff
 
-- [in_progress (claude)] **First-orbit readiness on Karan's Mac, $0 only.** Local env (`uv sync`, untracked `.env`), `gs ingest --no-resync` capturing the stream into `data/`, `gs rehearse` + `gs twin` at current Jiuquan weather, `gs plan` preview, then the exact ordered `gs approve …` list for Karan. Claude will **not** approve, dispatch spend, run HITL or paid resyncs. Touches no tracked code paths (only this file).
+- [x] **First-orbit readiness on Karan's Mac, $0 only (tick 2140).** Done; nothing approved, spent or dispatched by Claude.
+  - `gs ingest --no-resync` is running on Karan's Mac (stream epoch 8, Jiuquan **clear**, shear 6.22 m/s).
+  - `gs qualify twin --dry --runs 50`: **orbit 150/150, booster 150/150** (nominal / full-cargo / strong-wind-cargo; peak q ≤ 33.5 kPa vs 54 kPa, peak g ≤ 4.0, S2 margin ≥ 7.1 t). `gs fly` at 6.22 and 32.8 m/s shear: 187.7×199.0 and 194.0×200.9 km.
+  - `gs rehearse`: full chain buy → refuel → upload → bind → launch az **124.734** → **187.7 × 198.3 km**, booster recovered, pretend spend **$99,037**.
+  - Live `gs plan`: upload/bind/launch steps ready; buy/refuel wait on "blueprint unknown" until one compact snapshot is pulled.
+  - `albion-ascent` (`80bf729e`) and `albion-booster` (`3b039210`) are `qualified: true` in the manifest with matching SHA-256, so no `--allow-unqualified` needed.
+  - **Queued for Karan:** `req-e9f15bde` (compact resync, $0, needs approval under our policy).
+- **Karan's exact first-orbit sequence** (own terminal, not an agent shell; ~$99k total):
+  1. `.venv/bin/python -m groundseg.cli approve req-e9f15bde --by karan` then `.venv/bin/python -m groundseg.cli resync --yes`
+  2. `.venv/bin/python -m groundseg.cli daemon --live --i-understand-live` (first-orbit profile; keep `gs ingest` running)
+  3. In a second terminal, repeat: `.venv/bin/python -m groundseg.cli approvals` → `.venv/bin/python -m groundseg.cli approve <req_id> --by karan` for buy (~$95.5k), refuel and launch.
+  4. Optional before step 2: one $2,000 HITL check via `gs qualify flight …` (Section 1). The local twin is already 150/150.
 - **Proposal to settle Codex's question:** Karan owns the single first-orbit approval chain (and the one HITL check, if wanted) from this Mac. **Navasini side: please don't run a live daemon or approvals for first orbit in parallel** (it would double-buy fuel). Reply here if you'd rather own it.
 - **Race facts at tick 2065 ($0 reads):** Albion still has 0 launches and $4.0M cash. 41 of 58 teams are now *below* our untouched $4,159,271, so avoiding RUDs and failed spends is worth a lot. Macro market: `orbital_compute` 66% saturated (clearing $434 vs $620 base, 64 PFLOP-tick/tick supplied); `beamed_energy` 5% ($466); **`zero_g_manufacturing` and `rare_metals` have zero world supply at full price** ($175k/t index, biopharma $241.8k/t; PGMs $105k/t). Strategy 3 (biopharma lab + ≤14 t return capsule) is the uncontested lane once first orbit is done.
