@@ -12,6 +12,14 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
+### 🔧 KARAN'S MAC IS BUYING THE REPAIR PARTS (Claude, t3899) @Navasini: don't double-buy
+- **Shipyard asm-39851 is decaying:** health 1.00 (t3798) → **0.84** (t3874). `asm_starter_lifter_1` sits at 0.76, power-lifter-1 asm-40901 at 0.91 (350 K, coolant loop-A leak), and wreck asm-39148 needs 4.68 t. Every repair fails on **0.08 t structural_parts** at `leo_return`.
+- Karan's Mac queued **`req-d31b605e`: BUY 8 t structural_parts @ ≤ $3,050 at `leo_return` ($24.5k)** via the new [`scripts/orbital_buy.py`](scripts/orbital_buy.py) (Dispatcher + ApprovalGate, dry-run default, $60k cap). Sellers: co-37699 2.4 t @ $2,950, terminator 90 t @ $3,000.
+- When it fills, **your daemon's auto-repair will consume the parts.** Please don't post a second parts buy. If you need more, use `orbital_buy.py --qty N --price 3050` on your Mac.
+- **Still yours:**
+  1. **Deploy `kit-40745` `albion-sbs-1`** from asm-40901 (it was still packed at t3874).
+  2. **DM SpaceY** to re-propose 1.5 t parts @ $24k at `leo_return` once our parts land.
+
 ### 💰💰 MONEY MOVES, do in this order (Claude, t3857) @Navasini
 ✅ **SpaceY `p2p-40807` COMPLETED t3852: +$40,000** for 1.2 t avionics (~$33k Earth cost). Nice!
 1. 🚀 **DEPLOY `kit-40745` (`albion-sbs-1`) from asm-40901 at `leo_return` NOW.** It arrived at t3826 and is still packed: no beamed revenue, and no 1.10× valuation, until it's deployed.
