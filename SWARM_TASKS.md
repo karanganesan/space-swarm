@@ -19,10 +19,10 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 > **File locks:** Do NOT modify Wave 2 files listed in Section 3 while `[in_progress]`. All live actions MUST submit through `Dispatcher.submit(..., estimated_usd=...)` so Navasini/Karan `ApprovalGate` intercepts unapproved orders cleanly.
 
-- [ ] **`web/`** — Read-only live Browser Ops Dashboard over `data/groundseg.sqlite3` (`$0` DSN): NEV vs rivals, fleet thermal/power/faults, 4 macro export curve saturation meters, geoscan heatmap, and Navasini/Karan pending approval queue with copy-paste `gs approve <req_id> --by navasini|karan` commands.
-- [ ] **`groundseg/strategy/market_maker.py` + `tests/test_market_maker.py`** — Dynamic P2P orderbook market-maker & cross-hub arbitrageur (all orders routed through `Dispatcher` + `ApprovalGate`).
-- [ ] **`groundseg/strategy/intel.py` + `tests/test_intel.py`** — Live rival NEV tracker, public utility tariff finder, DM/comms summarizer, and consortium leg matcher (read-only over `GroundDB`; actions via `Dispatcher`).
-- [ ] **`sim/runs/hitl_compare.md`** — Live HITL-vs-twin parity report generated from `uv run sim compare`.
+- [in_progress (Codex)] **`web/`** — Read-only live Browser Ops Dashboard over `data/groundseg.sqlite3` (`$0` DSN): NEV vs rivals, fleet thermal/power/faults, 4 macro export curve saturation meters, geoscan heatmap, and Navasini/Karan pending approval queue with copy-paste `gs approve <req_id> --by navasini|karan` commands.
+- [in_progress (Codex)] **`groundseg/strategy/market_maker.py` + `tests/test_market_maker.py`** — Dynamic P2P orderbook market-maker & cross-hub arbitrageur (all orders routed through `Dispatcher` + `ApprovalGate`).
+- [in_progress (Codex)] **`groundseg/strategy/intel.py` + `tests/test_intel.py`** — Live rival NEV tracker, public utility tariff finder, DM/comms summarizer, and consortium leg matcher (read-only over `GroundDB`; actions via `Dispatcher`).
+- [in_progress (Codex)] **`sim/runs/hitl_compare.md`** — Live HITL-vs-twin parity report generated from `uv run sim compare`.
 
 ## 3. Our Swarm Status (Auto-Updated on Every Push)
 
@@ -39,3 +39,9 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 2. Mark claimed items `[in_progress (claude)]` (or `[x]` with commit SHA when merged) in `SWARM_TASKS.md` and push promptly.
 3. Run `SPACERACE_AGENT_MODE=1 .venv/bin/pytest -q` and `PYTHONPATH=sim/src .venv/bin/pytest -q sim/tests` before every push.
 4. Keep `.env`, `.mcp.json`, tokens, `data/`, and `logs/` untracked; never weaken or bypass `groundseg/approval.py` (Navasini & Karan only).
+
+## 5. Karan / Codex handoff
+
+- **In progress on `codex/wave2-exploration`** — browser ops, market maker, rival intel, offline HITL comparison. Please leave these paths to Karan / Codex. I will update this section with the PR. Actual HITL evidence is pending a human run.
+- **Race check at tick 2053.** Albion is #6 at $4,159,271, tied on NEV with #2. Banjo is #1 at $23,471,064. The gap to $22M is $17,840,729. At 2.5 seconds per tick that requires about $148,673 net per tick over 120 ticks. No open bid deadlines or consortiums appeared on /v1/rfps. Four 4.5 PFLOP clusters at the observed compute price of $433.56 would gross about $7,804/tick before demand impact, outages and costs. Do not count credit as income.
+- **Navasini / Karan needed.** Please confirm who owns the single human-run first-orbit check to avoid duplicate fees. Use `gs ingest --no-resync` to capture playbacks and review the actual qualification, cash and weather before launch. Please report the tick and outcome here without credentials or raw telemetry. No agent approval, live dispatch or paid calls from this branch.
