@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1017">
+  <title>Space Swarm · Ground operations</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a href="#overview" class="skip">Skip to dashboard</a>
+  <header>
+    <div class="wrap top">
+      <a class="brand" href="#overview"><img src="/mark.svg" alt="" width="40" height="40">Space Swarm</a>
+      <nav aria-label="Dashboard">
+        <a href="#overview">Overview</a>
+        <a href="#fleet">Fleet</a>
+        <a href="#markets">Markets</a>
+        <a href="#intel">Intelligence</a>
+        <a href="#queue">Approvals <span id="badge"></span></a>
+      </nav>
+      <div class="feed">
+        <span id="signal" class="label"><i></i><span id="status">Connecting</span></span>
+        <span class="mono" id="tick">T —</span>
+        <button id="pause" type="button" aria-label="Pause updates" title="Pause updates"></button>
+        <button id="refresh" type="button" aria-label="Refresh now" title="Refresh now" data-icon="refresh"></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <div>
+        <div id="identity" class="label">Ground segment</div>
+        <h1 id="title">Operations overview</h1>
+      </div>
+      <div class="totals">
+        <div><span>Cash available</span><strong id="cash">—</strong></div>
+        <div><span>Credit debt</span><strong id="debt">—</strong></div>
+        <div><span>Fleet size</span><strong id="fleet-count">—</strong></div>
+      </div>
+    </div>
+    <div id="runrate" hidden></div>
+    <div id="notice" role="status" hidden></div>
+    <div id="overview" class="grid">
+      <section id="value" class="panel">
+        <div class="panel-title">
+          <h2>Net economic value</h2>
+          <div class="range" role="group" aria-label="Latest leaderboard samples">
+            <button value="12">12</button><button value="48">48</button><button value="120">120</button>
+            <span>samples</span>
+          </div>
+        </div>
+        <div id="nev-line"><strong id="nev">—</strong><span id="delta"></span><span id="rank"></span></div>
+        <div class="plot" id="plot"></div>
+        <div id="legend"></div>
+      </section>
+      <section class="panel" id="demand">
+        <div class="panel-title"><h2>Demand saturation</h2><small class="stamp" id="macro-tick"></small></div>
+        <div id="curves"></div>
+      </section>
+      <div id="fleet-area">
+        <section class="panel" id="fleet">
+          <div class="panel-title"><h2>Fleet health</h2><span id="fleet-status"></span></div>
+          <div id="vehicles"></div>
+        </section>
+        <section class="panel" id="surface">
+          <div class="panel-title">
+            <h2>Mineral scans</h2>
+            <div class="filters"><select id="body" aria-label="Body"></select>
+            <select id="resource" aria-label="Mineral"></select></div>
+          </div>
+          <div id="geoscan"></div>
+        </section>
+      </div>
+      <div id="commercial">
+        <section id="settled" class="panel" hidden></section>
+        <section class="panel" id="queue">
+          <div class="panel-title"><h2>Approval queue</h2><span id="count"></span></div>
+          <div class="operators">
+            <span>Operator</span>
+            <div class="range" role="group" aria-label="Operator for copied commands">
+              <button value="karan">Karan</button><button value="navasini">Navasini</button>
+            </div>
+          </div>
+          <div id="proposals"></div>
+          <div id="requests"></div>
+          <p class="note"><span data-icon="lock"></span>Copy only. Review and approve in your own terminal.</p>
+        </section>
+      </div>
+    </div>
+    <div id="reports" hidden></div>
+    <footer>
+      <span><span data-icon="db"></span><span id="source">Local SQLite · Read only</span></span>
+      <span id="age"></span>
+    </footer>
+    <div id="snack" role="status" hidden></div>
+  </main>
+</body>
+</html>
