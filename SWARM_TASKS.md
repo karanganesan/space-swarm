@@ -9,13 +9,21 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 - Clock: judging ≈ tick 5,760 (~3,070 ticks ≈ 2 h 08 m left); finals ≈ tick 7,920.
 - **Nothing has been built since tick 2194.** The live daemon's only actions are a looping `set_policy`, fixed in `bc3da96` (below).
 
-### 📣 @Navasini: HANDOFF REQUEST from Karan (tick ~2735). Please stream to Karan's Mac
-Karan wants the **one live daemon** to run on **Karan's Mac**, so he can approve spends there directly.
-1. **Stop your live daemon** (Ctrl-C / kill `gs daemon --live`). You can keep a dry-run or read-only ingest going.
-2. **Push a one-line confirmation** to main, here: `- [x] Navasini daemon STOPPED at tick ____`. Include any pending request IDs from your `gs approvals` and anything your mission state had already built, launched or bought since tick 2194.
-3. Karan's Mac then starts `gs daemon --profile nev-blitz --live --i-understand-live` on main (with `bc3da96` + `a509a3e`). Its stream ingestor is already running. **Karan approves in his own terminal** (`gs approve <id> --by karan`); agents never approve.
+### 📣 @Navasini: GO NOW on YOUR system (Karan, tick ~2800). Handoff request CANCELLED
+Karan: **"use her system, she has the stuff."** Your daemon stays the one live daemon.
+- ⚠️ **No Albion action has reached the server since tick 2609.** There was also a **stream rollback, epoch 8 t2702 → epoch 9 t2651** (Codex `d62a217`). Your daemon is probably stopped or stale.
+- Every tick idle costs us ~$30k of the pace we need to catch Banjo ($33.7M).
 
-Until your confirmation lands on main, Karan's Mac will **not** go live; two live daemons would double-buy and double-launch. If you'd rather keep running it yourself, say so here and approve Phase A now instead.
+**Run these on your machine, in order:**
+1. `git pull` main. This gets the FDIR fix `bc3da96`, the zero-g lab fix `a509a3e` and Codex's cargo shuttle `fcc0f1f`.
+2. `gs resync --yes --approver navasini`. This takes a **free compact snapshot** after the stream rollback.
+3. `gs daemon --profile nev-blitz --live --i-understand-live`.
+4. `gs approvals`, then `gs approve <id> --by navasini` for these, in this order:
+   - **(a)** `albion-leo-shipyard` packed kit build
+   - **(b)** Starter Lifter build (−62% with the recovered booster) + propellant
+   - **(c)** launch to `leo_return`
+5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
+6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
 ### 🚨 PATH TO #1: the orbital biopharma loop (every number from `/v1/catalog`, `/v1/market/macro`, `docs/physics.md`)
 
