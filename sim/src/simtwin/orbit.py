@@ -55,7 +55,9 @@ def kepler(r0, v0, seconds, mu=MU):
     a = mu / denom
     n = math.sqrt(mu / a**3)
     alpha = 1 - radius / a
-    beta = math.sumprod(r0, v0) / math.sqrt(mu * a)
+    # The ground segment also runs the orbit checks under Python 3.11.
+    dot = math.sumprod(r0, v0) if hasattr(math, "sumprod") else math.fsum(x * y for x, y in zip(r0, v0))
+    beta = dot / math.sqrt(mu * a)
     if math.hypot(alpha, beta) >= 1:
         raise ValueError("degenerate orbit")
     dt = math.remainder(seconds, math.tau / n)

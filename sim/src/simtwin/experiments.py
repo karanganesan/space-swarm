@@ -13,7 +13,8 @@ from .flight import fly
 from .model import FLOOR, REF
 
 WEATHER = {
-    w["tick"]: w["wind_shear_ms"] for w in json.loads((REF / "observations.json").read_text())["weather"]
+    w["tick"]: w["wind_shear_ms"]
+    for w in json.loads((REF / "observations.json").read_text())["weather"]
 }
 
 
@@ -32,7 +33,9 @@ def sweep(source, base, seeds, jobs, corners=False, weather=False):
         # Include the wind reversal boundary on both sides, not just ±1.
         for i, raw in enumerate(
             itertools.product(
-                (0.985, 1.015), (0.99, 1.01), (-1.0, math.nextafter(-0.15, -1), -0.15, 1.0)
+                (0.985, 1.015),
+                (0.99, 1.01),
+                (-1.0, math.nextafter(-0.15, -1), -0.15, 1.0),
             )
         ):
             items.append((source, replace(base, seed=None), Dispersion(*raw), f"corner-{i}"))
@@ -54,7 +57,8 @@ def sweep(source, base, seeds, jobs, corners=False, weather=False):
         "max_g": max(s["peaks"]["g_load"] for s in summaries),
         "min_peri_margin_m": min((s["periapsis_m"] - FLOOR for s in successes), default=None),
         "min_apo_margin_m": min(
-            (4 * max(base.target, FLOOR) - s["apoapsis_m"] for s in successes), default=None
+            (4 * max(base.target, FLOOR) - s["apoapsis_m"] for s in successes),
+            default=None,
         ),
         "max_e": max((s["eccentricity"] for s in successes), default=None),
         "min_s2_fuel_t": min(
@@ -73,7 +77,8 @@ def comparable(run):
     p = s["peaks"]
     return {
         "outcome": "success" if s["success"] else s["status"],
-        "flight_time_s": s["t"],
+        "flight_time_s": s.get("flight_time_s", s["t"]),
+        "delta_v_expended_ms": s.get("delta_v_expended_ms"),
         "peak_q_pa": p["dyn_pressure_pa"],
         "peak_g_load": p["g_load"],
         "peak_mach": p["mach"],
@@ -83,6 +88,16 @@ def comparable(run):
         "propellant_used_t": s["burned_t"],
         "propellant_remaining_t": s["stage_fuel_t"],
     }, x.get("trajectory", [])
+
+
+def sample_time(row):
+    """Return exact local t or Space Race playback t_s without rounding to the solver grid."""
+    if not isinstance(row, dict):
+        return None
+    if "t" in row and "t_s" in row and row["t"] != row["t_s"]:
+        raise ValueError("conflicting t and t_s timestamps")
+    t = row.get("t", row.get("t_s"))
+    return t if type(t) in (int, float) and math.isfinite(t) else None
 
 
 def compare(local, other):
@@ -102,9 +117,14 @@ def compare(local, other):
             fields[key] = value - b[key]
     if not fields:
         raise ValueError("no shared summary measurements")
-    observed = {row["t"]: row for row in ref if isinstance(row, dict) and "t" in row}
-    if len(observed) < sum(isinstance(row, dict) and "t" in row for row in ref):
-        raise ValueError("duplicate reference timestamps")
+    observed = {}
+    for row in ref:
+        t = sample_time(row)
+        if t is None:
+            continue
+        if t in observed:
+            raise ValueError("duplicate reference timestamps")
+        observed[t] = row
     common = [row for row in rows if row["t"] in observed]
     trajectory = {}
     for key in (

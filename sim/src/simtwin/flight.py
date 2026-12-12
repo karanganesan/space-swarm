@@ -39,6 +39,7 @@ def fly(source: str, case=None, *, trace=True, disp=None) -> dict:
         "mass_error_t": 0.0,
     }
     detail = None
+    delta_v = 0.0
     for step in range(int(case.duration / DT) + 1):
         t = step * DT
         x, d = vehicle.sample(t)
@@ -100,10 +101,19 @@ def fly(source: str, case=None, *, trace=True, disp=None) -> dict:
             break
         if elements(vehicle.s).accepts(case.target, cmd["throttle"]):
             status = "orbit"
+            row["g_load"] = (
+                y["dyn_pressure_pa"] * dd["cda_m2"] / (1000 * x["mass_t"] * x["body_g_ms2"])
+            )
             events.append({"t": t, "event": "seco", "alt_m": x["alt_m"]})
             break
-        powered, thrust = vehicle.advance(y, dd, cmd)
-        row.update(powered_s=powered, thrust_kn=thrust)
+        powered, thrust = vehicle.advance(y, dd, cmd, x["mass_t"])
+        delta_v += thrust * powered / x["mass_t"]
+        # The VM sees the previous load, the playback row reports the issued command's load.
+        row.update(powered_s=powered, thrust_kn=thrust, g_load=vehicle.load)
+        peaks["g_load"] = max(peaks["g_load"], vehicle.load)
+        if vehicle.load > 13:
+            status = "load"
+            break
         if powered and vehicle.fuel[vehicle.i] == 0:
             events.append({"t": t + powered, "event": "depletion", "stage_idx": vehicle.i})
         if not all(math.isfinite(z) for z in vehicle.s):
@@ -114,6 +124,9 @@ def fly(source: str, case=None, *, trace=True, disp=None) -> dict:
         detail=detail,
         success=status == "orbit",
         t=t,
+        # Preserve state/command time t. The server counts the successful cutoff step.
+        flight_time_s=t + DT if status == "orbit" else t,
+        delta_v_expended_ms=delta_v,
         alt_m=x["alt_m"],
         downrange_m=x["downrange_m"],
         speed_ms=x["speed_ms"],
@@ -130,7 +143,7 @@ def fly(source: str, case=None, *, trace=True, disp=None) -> dict:
         total_ops_est=program.total_ops,
     )
     return {
-        "model": "space-race-18.4-local-1",
+        "model": "space-race-18.4-local-2",
         "case": asdict(case),
         "dispersion": asdict(disp),
         "source_sha256": hashlib.sha256(source.encode()).hexdigest(),

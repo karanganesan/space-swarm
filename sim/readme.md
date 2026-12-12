@@ -2,6 +2,8 @@
 
 Fly the Starter Lifter Mk-I from Jiuquan, inspect every half-second of flight, check the insertion criteria and coast the resulting orbit in 3D. All commands here run locally. The first uv sync installs Python 3.15.3 and the locked dependencies, including this checkout's groundseg package. No account or token is required.
 
+See the [first live ascent comparison](parity.md) for the measured differences, assumptions and instructions for replaying an existing capture.
+
 ## Run the reference flight
 
 From the repository root, run
@@ -18,12 +20,12 @@ This reference case uses **full tanks**, a 220 km parking target, 13.5 t payload
 
 | Local event | Seconds | Altitude |
 |---|---:|---:|
-| Peak dynamic pressure of 22.743 kPa | 78.0 | 10.991 km |
-| S1 separation with 5.679 t left | 176.5 | 87.792 km |
-| Fairing release | 199.5 | 115.034 km |
+| Peak dynamic pressure of 22.742 kPa | 78.0 | 10.991 km |
+| S1 separation with 5.679 t left | 176.5 | 87.812 km |
+| Fairing release | 199.5 | 115.057 km |
 | Explicit engine cutoff | 553.5 | 220.000 km |
 
-The predicted orbit is **219.972 × 220.027 km**, with 14.056 t left in the upper stage. This is one local prediction. No matching server flight was available. Inclination alone cannot establish a rendezvous. The default [parking script](scripts/parking.py) is experimental and leaves much less booster fuel than Albion. It has no recovery qualification and never replaces a bound program.
+The predicted orbit is **219.973 × 220.027 km**, with 14.059 t left in the upper stage. This is one local prediction. No matching server flight was available. Inclination alone cannot establish a rendezvous. The default [parking script](scripts/parking.py) is experimental and leaves much less booster fuel than Albion. It has no recovery qualification and never replaces a bound program.
 
 ## Compare and stress test
 

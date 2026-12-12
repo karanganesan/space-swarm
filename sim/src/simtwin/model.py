@@ -95,13 +95,28 @@ def elements(s: State) -> Orbit:
     return Orbit(energy, e, a * (1 - e) - R, a * (1 + e) - R, e_vec)
 
 
-def rk4(s: State, dt: float, rot: float, wind: float, drag_factor: float, ar: float, at: float) -> State:
-    """Freeze thrust/mass and rho*Cd*A/(2m). Reevaluate air velocity at each substep."""
+def rk4(
+    s: State,
+    dt: float,
+    rot: float,
+    wind: float,
+    drag_factor: float,
+    ar: float,
+    at: float,
+    *,
+    aero=None,
+) -> State:
+    """Hold the step's thrust and mass, updating the atmosphere at all four RK stages."""
 
     def rate(r, vr, vt):
-        u = vt - rot * (r / R) - wind
-        speed = math.hypot(vr, u)
-        drag = drag_factor * speed if speed > 1e-6 else 0.0
+        surface = vt - rot * (r / R)
+        if aero is None:
+            # Keep the constant-coefficient kernel for vacuum coasts and cookbook checks.
+            u = surface - wind
+            speed = math.hypot(vr, u)
+            drag = drag_factor * speed if speed > 1e-6 else 0.0
+        else:
+            u, drag = aero(r - R, vr, surface)
         return (
             vr,
             vt / r - rot / R,
@@ -133,6 +148,16 @@ class Stack:
         self.pitch = math.pi / 2
         self.load = self.burned = self.dropped = self.reserve = 0.0
         self.initial = self.mass
+        d = self.vehicle.fairing["diameter_m"]
+        self.faired_geometry = (
+            math.pi * (max(1.0, d) / 2.0) ** 2,
+            self.vehicle.fairing["length_m"] / d,
+            True,
+        )
+
+    @property
+    def geometry(self):
+        return self.faired_geometry if self.faired else (16.0, 2.8, False)
 
     @property
     def stage(self):
@@ -175,20 +200,15 @@ class Stack:
         u = surface_t - wind
         v = math.hypot(vr, u)
         speed = math.hypot(vr, vt)
-        mach = v / sound
+        # The vacuum display convention in the live ascent playback is 300 m/s.
+        mach = v / (sound if rho else 300.0)
         fpa = math.atan2(vr, u) if v > 15 else math.pi / 2
         aoa = min(math.pi, abs(self.pitch - fpa)) if v > 40 else 0.0
         q = 0.5 * rho * v * v
-        fairing = self.vehicle.fairing
-        if self.faired:
-            diameter = fairing["diameter_m"]
-            area = math.pi * (max(1.0, diameter) / 2.0) ** 2
-            fineness = fairing["length_m"] / diameter
-            heat, limit = 0.0, fairing["max_q_pa"]
-        else:
-            area, fineness = 16.0, 2.8
-            heat = EARTH["k_sg"] * math.sqrt(rho / 1.5) * v**3
-            limit = 14000.0 if rho > 0 else 52000.0
+        area, fineness, _ = self.geometry
+        # Heating is reported through the fairing. Only an exposed payload trips the limit.
+        heat = EARTH["k_sg"] * math.sqrt(rho / 1.5) * v**3
+        limit = self.vehicle.fairing["max_q_pa"] if self.faired else (14000.0 if rho else 52000.0)
         cda = area * ascent_cd(mach, self.faired, fineness)
         st = self.stage
         eta = nozzle_eta(pressure, st.eps)
@@ -248,7 +268,7 @@ class Stack:
         )
         return telem, diag
 
-    def advance(self, telem, diag, cmd):
+    def advance(self, telem, diag, cmd, step_mass):
         st = self.stage
         n = cmd.get("active_engines", st.engines)
         thrust = telem["max_thrust_kn"] * cmd["throttle"] * (n / st.engines)
@@ -256,18 +276,31 @@ class Stack:
         fuel = self.fuel[self.i]
         powered = min(DT, fuel / mdot) if mdot else 0.0
         consumed = fuel if mdot and fuel <= DT * mdot else powered * mdot
-        wind = telem["wind_shear_ms"]
-        drag = 0.5 * diag["rho_kg_m3"] * diag["cda_m2"] / 1000.0
-        mass = self.mass
-        accel = thrust / mass if powered else 0.0
+        # Flight playback matches the mass sampled before issuing the release command.
+        # The physical ledger already excludes detached components.
+        accel = thrust / step_mass if powered else 0.0
         ar, at = accel * math.sin(self.pitch), accel * math.cos(self.pitch)
-        u = self.s.vt - self.rot * (self.s.r / R) - wind
-        drag_rate = drag / mass * telem["v_air_ms"]
-        self.load = math.hypot(ar - drag_rate * self.s.vr, at - drag_rate * u) / G0
+        drag_kn = telem["dyn_pressure_pa"] * diag["cda_m2"] / 1000.0
+        # The game reports the sum of the magnitudes. Forces in rk4 remain signed vectors.
+        self.load = (accel + drag_kn / step_mass) / G0
+        area, fineness, faired = self.geometry
+        mass_t = step_mass
+
+        def aero(alt, vr, surface):
+            rho, _, _, sound = self.air.props(alt)
+            if not rho:
+                return surface, 0.0
+            u = surface - self.air.wind(alt)
+            speed = math.hypot(vr, u)
+            cd = ascent_cd(speed / sound, faired, fineness)
+            return u, 0.5 * rho * speed * cd * area / (mass_t * 1000.0)
+
         if powered:
-            self.s = rk4(self.s, powered, self.rot, wind, drag / mass, ar, at)
+            self.s = rk4(self.s, powered, self.rot, 0, 0, ar, at, aero=aero)
             self.fuel[self.i] -= consumed
             self.burned += consumed
         if powered < DT:
-            self.s = rk4(self.s, DT - powered, self.rot, wind, drag / self.mass, 0.0, 0.0)
+            if powered:
+                mass_t = self.mass
+            self.s = rk4(self.s, DT - powered, self.rot, 0, 0, 0, 0, aero=aero)
         return powered, thrust if powered else 0.0
