@@ -40,6 +40,10 @@ MAX_SURFACE_LAUNCHES_PER_TICK = 4
 CHEMICAL_PROPELLANTS = frozenset({"lox", "lh2", "rp1", "lch4"})
 PROPELLANT_COMMODITIES = frozenset({"lox", "lh2", "rp1", "lch4", "xenon"})
 MANUFACTURING_COMMODITIES = frozenset({"avionics", "metals", "silicon", "structural_parts"})
+# Earth valuation marks also cover raw ores and returned exports. They are
+# not offers. At t3113-3117 the server rejected refined_rare but filled every
+# other item in those same batches. Keep unverified inputs out of NPC buys.
+EARTH_SPOT_INPUTS = PROPELLANT_COMMODITIES | MANUFACTURING_COMMODITIES
 AMM_K_CHEMICAL = 0.00026
 AMM_K_OTHER = 0.0052
 
@@ -246,6 +250,19 @@ class Dispatcher:
         prev = self.db.outbox_get(key)
         if prev is not None and prev["status"] in ("queued", "deduplicated"):
             return key, prev["status"]
+
+        unsupported = sorted({
+            a["commodity"] for a in batch if a.get("kind") == "spot_trade"
+            and a["delta_tonnes"] > 0 and a["commodity"] not in EARTH_SPOT_INPUTS
+        })
+        if unsupported:
+            # Stop the entire batch before requesting approval, even when a
+            # grant already exists. Do not turn a partial fill into a retry.
+            reason = "unverified Earth supply, require physical stock or P2P: " + ", ".join(unsupported)
+            log.warning("HOLD %s: %s", intent, reason)
+            if self.live:
+                self.db.outbox_put(key, tick, intent, batch, "rejected", None, {"local_hold": reason})
+            return key, "rejected"
 
         need_l = surface_launches if surface_launches is not None else count_surface_launches(batch)
         ok_budget, reason = self.can_submit(batch, tick, surface_launches=need_l)

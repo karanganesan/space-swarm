@@ -346,3 +346,41 @@ def test_vehicle_reuse_flag_matches_first_stage_only(world):
     bp["stages"][1]["reusable"] = True
     assert not VehicleModel.from_blueprint(bp).reusable
     assert not VehicleModel.from_blueprint({}).reusable
+
+def test_stop_before_lifter_spend_for_unavailable_feedstock(db, cat, world):
+    m = mission(db, cat, targets_t=biopharma_targets(cat), live=True)
+    assert "refined_rare" in m.tick(world)
+    assert not m.dx.approval_gate.list_requests()
+    world.inventories[HOME] = {"refined_rare": 0.49, "water_ice": 1.568}
+    assert m.tick(world) == "build: awaiting_approval"
+    world.redacted_inventory_nodes = [LEO]
+    assert "redacted" in m.tick(world)
+
+
+def test_bad_capsule_does_not_block_second_healthy_capsule(db, cat, world):
+    from copy import deepcopy
+    bad = capsule(world, cat)
+    good = deepcopy(bad)
+    good.assembly_id = "second"
+    world.assemblies["second"] = good
+    bad.has_fault = True
+    m = mission(db, cat, max_outbound=0)
+    preview = m.preview(world)
+    if not registry.get("albion-capsule").qualified:
+        assert "qualification" in preview["reason"]
+    else:
+        assert preview["step"] in ("upload", "bind", "return")
+
+
+def test_previous_epoch_success_never_confirms_a_current_launch(db, cat, world):
+    m = mission(db, cat)
+    asm = lifter(world)
+    asm.node_id = LEO
+    pending = {"step": "outbound", "epoch": 9, "tick": 71,
+               "batch": [A.launch_earth("lift", LEO, 124.734)]}
+    pkt = {"kind": "flight_playback", "seq": 7, "tick": 74,
+           "data": {"id": "fixture", "assembly_id": "lift", "phase": "ascent", "outcome": "success"}}
+    db.ingest_packets(8, [pkt], "ws")
+    assert not m._confirmed(world, pending)
+    db.ingest_packets(9, [pkt], "ws")
+    assert m._confirmed(world, pending)

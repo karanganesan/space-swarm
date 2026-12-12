@@ -1,7 +1,7 @@
 """Manifest-driven Earth / LEO logistics for the existing single FleetScheduler.
 
 Run `python -m groundseg.daemon.cargo_shuttle --rehearse` for a disposable,
-offline exercise. There is no live CLI. Phase A owns kit construction. This
+offline exercise. The generic mission assumes Phase A supplied kits. This
 mission transports and deploys the kits, tops up specified orbital inventories,
 and uses a separate, qualified capsule for the downward leg. Recovered cores
 reduce only the matched S1 share of a new build. Never fly an expended upper
@@ -22,7 +22,7 @@ from ..astro.azimuth import solve_azimuth
 from ..db import GroundDB
 from ..fsw import registry
 from ..twin.vehicle import VehicleModel
-from .control import Dispatcher, estimate_spot_buy_cost, load_catalog
+from .control import EARTH_SPOT_INPUTS, Dispatcher, estimate_spot_buy_cost, load_catalog
 from .nev_blitz import PHASE_A_ORBITAL_KITS
 from .world import AssemblyView, WorldView
 
@@ -129,6 +129,8 @@ def _act(step, intent, batch, cost=0):
 
 
 def _stock(w, node):
+    if node in w.redacted_inventory_nodes:
+        raise ValueError(f"inventory redacted at {node}")
     inv = w.inventories.get(node, {})
     if not isinstance(inv, dict) or not isinstance(inv.get("items", inv), dict):
         raise TypeError(f"invalid inventory at {node}")
@@ -178,7 +180,7 @@ class CargoShuttleMission:
         self.state.setdefault("outbound", 0)
         self.state.setdefault("returns", 0)
 
-    def _manifest(self, w, home):
+    def _manifest(self, w, home, *, labels=None, targets=None, reserve=None):
         """First-fit whole kits, then fill remaining capacity with physical inventory shortfalls."""
         c = self.cfg
         bp = w.blueprints.get(c.lifter_blueprint)
@@ -187,7 +189,7 @@ class CargoShuttleMission:
         capacity = amount(bp.get("cargo_capacity_t"))
         left = capacity
         kits = []
-        for label in c.kit_labels:
+        for label in c.kit_labels if labels is None else labels:
             for kid, kit in sorted(w.payload_kits.items()):
                 if (
                     not isinstance(kit, dict)
@@ -205,16 +207,24 @@ class CargoShuttleMission:
                     left -= mass
                     kits.append(kid)
         cargo = {}
+        for k, value in (reserve or {}).items():
+            v = amount(value)
+            if v > left or floor_t(v) != v:
+                return "halt", "required cargo exceeds residual lift capacity or precision"
+            if v:
+                cargo[k] = float(v)
+                left -= v
         stock = _stock(w, c.orbit)
         # Split scarce lift capacity proportionally. Alphabetical loading can leave
         # a new shipyard with just one of its three required inputs.
-        deficits = {k: max(D(0), amount(t) - stock.get(k, D(0))) for k, t in c.targets_t.items()}
+        needs = c.targets_t if targets is None else targets
+        deficits = {k: max(D(0), amount(t) - stock.get(k, D(0))) for k, t in needs.items()}
         total = sum(deficits.values(), D(0))
         booked = min(left, total)
         for k, deficit in sorted(deficits.items()):
             qty = floor_t(min(left, deficit * booked / total)) if total else D(0)
             if qty > 0:
-                cargo[k] = float(qty)
+                cargo[k] = float(amount(cargo.get(k, 0)) + qty)
                 left -= qty
         if not cargo and not kits:
             return "wait", "no staged kit or orbital stock deficit"
@@ -227,45 +237,59 @@ class CargoShuttleMission:
         stock = _stock(w, c.orbit)
         if stock.get(EXPORT, 0) < amount(c.min_return_t):
             return None
-        for asm in sorted(w.assemblies_at(c.orbit), key=lambda a: a.assembly_id):
+        choices = []
+        for asm in sorted(w.assemblies_at(c.orbit), key=lambda a: (
+                not _ready(a), a.link_tier != "high_gain_pass", a.assembly_id)):
             bp = w.blueprints.get(asm.blueprint_id, {})
             if c.return_blueprint not in (asm.blueprint_id, bp.get("name")):
                 continue
-            shield = bp.get("heatshield") or {}
-            if not _ready(asm) or not shield.get("has_chutes") or not amount(shield.get("ablator_mass_t")):
-                return "wait", "capsule needs healthy hardware, ablator and parachutes"
-            if not w.is_high_gain(c.orbit) or asm.link_tier not in (None, "high_gain_pass"):
-                return "wait", f"capsule needs pass at {w.next_pass_tick(c.orbit)}"
-            if asm.tps_integrity is not None and asm.tps_integrity < 1:
-                return "wait", "inspect damaged capsule heatshield"
-            need = _needed(asm, bp)
-            fuel = amount(asm.fuel_total_t) + sum(need.values())
-            cargo = return_load_t(
-                stock[EXPORT], bp.get("dry_mass_t"), fuel, bp.get("cargo_capacity_t"), c.max_return_t
-            )
-            if amount(cargo) < amount(c.min_return_t):
-                return "wait", "insufficient chute margin or cargo"
-            step = _program_step(w, asm, ["albion-capsule"])
-            if step:
-                return step
-            if need:
-                if any(stock.get(k, 0) < t for k, t in need.items()):
-                    return "wait", "insufficient orbital deorbit propellants"
-                return _act("refuel_return", "Load capsule propellant", [A.refuel(asm.assembly_id, **need)])
-            action = A.launch_orbital(
-                asm.assembly_id,
-                "earth",
-                c.return_tof_hours,
-                transfer_mode="hohmann",
-                entry_fpa_deg=c.entry_fpa_deg,
-                cargo={EXPORT: cargo},
-            )
-            return _act("return", f"Return {cargo:g} t biopharma from {c.orbit}", [action])
-        return None
+            choices.append(self._capsule(w, asm, bp, stock))
+        # A damaged or out-of-pass capsule must not starve its ready sibling.
+        order = {"return": 0, "refuel_return": 1, "bind": 2, "upload": 3}
+        return min(choices, key=lambda r: order[r[1][3]["step"]] if r[0] == "act"
+                   else 4 if r[0] == "halt" else 5, default=None)
+
+    def _capsule(self, w, asm, bp, stock):
+        c = self.cfg
+        shield = bp.get("heatshield") or {}
+        if not _ready(asm) or not shield.get("has_chutes") or not amount(shield.get("ablator_mass_t")):
+            return "wait", "capsule needs healthy hardware, ablator and parachutes"
+        if not w.is_high_gain(c.orbit) or asm.link_tier not in (None, "high_gain_pass"):
+            return "wait", f"capsule needs pass at {w.next_pass_tick(c.orbit)}"
+        if asm.tps_integrity is not None and asm.tps_integrity < 1:
+            return "wait", "inspect damaged capsule heatshield"
+        need = _needed(asm, bp)
+        fuel = amount(asm.fuel_total_t) + sum(need.values())
+        cargo = return_load_t(
+            stock[EXPORT], bp.get("dry_mass_t"), fuel, bp.get("cargo_capacity_t"), c.max_return_t
+        )
+        if amount(cargo) < amount(c.min_return_t):
+            return "wait", "insufficient chute margin or cargo"
+        step = _program_step(w, asm, ["albion-capsule"])
+        if step:
+            return step
+        if need:
+            if any(stock.get(k, 0) < t for k, t in need.items()):
+                return "wait", "insufficient orbital deorbit propellants"
+            return _act("refuel_return", "Load capsule propellant", [A.refuel(asm.assembly_id, **need)])
+        action = A.launch_orbital(
+            asm.assembly_id,
+            "earth",
+            c.return_tof_hours,
+            transfer_mode="hohmann",
+            entry_fpa_deg=c.entry_fpa_deg,
+            cargo={EXPORT: cargo},
+        )
+        return _act("return", f"Return {cargo:g} t biopharma from {c.orbit}", [action])
 
     def _outbound(self, w, home, load):
         kits, cargo, mass = load
         c = self.cfg
+        stock = _stock(w, home)
+        missing = sorted(k for k, v in cargo.items() if k not in EARTH_SPOT_INPUTS
+                         and stock.get(k, 0) < amount(v))
+        if missing:
+            return "wait", "source physical inventory before any lift purchases: " + ", ".join(missing)
         bp = w.blueprints[c.lifter_blueprint]
         port = next((p for p in self.catalog["earth_spaceports"] if p["id"] == home), None)
         dest = next((n for n in self.catalog["nodes"] if n["id"] == c.orbit), None)
@@ -303,7 +327,6 @@ class CargoShuttleMission:
         if asm.link_tier not in (None, "high_gain_pass") or not w.is_high_gain(home):
             return "wait", "no ground pass"
         need = _needed(asm, bp)
-        stock = _stock(w, home)
         buys, cost = [], D(0)
         # Count cargo and onboard needs together when carrying propellant as freight.
         for k in sorted(need.keys() | cargo.keys()):
@@ -336,6 +359,8 @@ class CargoShuttleMission:
             return "wait", "missing company, pad or physical inventory snapshot"
         if w.stale or w.command_queue_len or w.command_queue:
             return "wait", "stale ingest or outstanding uplink"
+        if c.orbit in w.redacted_inventory_nodes or w.home_spaceport_id in w.redacted_inventory_nodes:
+            return "wait", "inventory redacted, need an observed stock reading"
         if self.dx.live and (
             w.tick - w.snapshot_tick > 1 or w.snapshot_tick > w.tick or w.pulse_tick != w.tick
         ):
@@ -347,6 +372,10 @@ class CargoShuttleMission:
             if isinstance(k, dict)
         ):
             return "wait", "cargo delivery in progress"
+        return self._route(w)
+
+    def _route(self, w):
+        c = self.cfg
         for kid, kit in sorted(w.payload_kits.items()):
             if (
                 isinstance(kit, dict)
@@ -390,7 +419,8 @@ class CargoShuttleMission:
 
     def _confirmed(self, w, p):
         """Confirm the actual effect on a newer snapshot. Queued receipts are insufficient."""
-        if w.snapshot_tick is None or w.snapshot_tick <= p["tick"] or w.command_queue_len:
+        if (w.snapshot_tick is None or w.snapshot_tick <= p["tick"] or w.command_queue_len or w.command_queue
+                or self.cfg.orbit in w.redacted_inventory_nodes or w.home_spaceport_id in w.redacted_inventory_nodes):
             return False
         a = p["batch"][0]
         step = p["step"]
@@ -403,10 +433,19 @@ class CargoShuttleMission:
                 or asm.node_id not in (dest, w.home_spaceport_id if dest == "earth" else dest)
             ):
                 return False
-            hit = self.db.conn.execute(
-                "SELECT outcome FROM flights WHERE assembly_id=? AND tick>=? AND phase=? ORDER BY tick LIMIT 1",
-                (asm.assembly_id, p["tick"], "ascent" if step == "outbound" else "atmospheric_reentry"),
-            ).fetchone()
+            phase = "ascent" if step == "outbound" else "atmospheric_reentry"
+            if "epoch" in p:
+                hit = self.db.conn.execute(
+                    "SELECT json_extract(data,'$.outcome') FROM packets WHERE stream_epoch=? "
+                    "AND kind='flight_playback' AND tick BETWEEN ? AND ? "
+                    "AND json_extract(data,'$.assembly_id')=? AND json_extract(data,'$.phase')=? "
+                    "ORDER BY seq LIMIT 1", (p["epoch"], p["tick"], w.snapshot_tick, asm.assembly_id, phase)
+                ).fetchone()
+            else:
+                hit = self.db.conn.execute(
+                    "SELECT outcome FROM flights WHERE assembly_id=? AND tick>=? AND phase=? ORDER BY tick LIMIT 1",
+                    (asm.assembly_id, p["tick"], phase),
+                ).fetchone()
             return bool(hit and hit[0] == "success")
         if step == "deploy":
             return a["kit_id"] not in w.payload_kits and any(
@@ -431,6 +470,10 @@ class CargoShuttleMission:
             info = w.flight_software.get(bound, {})
             return bound == a["program_id"] or info.get("name") == a["program_id"]
         return False
+
+    def _record_effect(self, w, pending):
+        if pending["step"] in ("outbound", "return"):
+            self.state["returns" if pending["step"] == "return" else "outbound"] += 1
 
     def tick(self, w: WorldView) -> str:
         """Use the host's sole Dispatcher. Never resend a possibly executed batch."""
@@ -461,8 +504,7 @@ class CargoShuttleMission:
                 confirmed = False
             if not confirmed:
                 return f"waiting for observed {p['step']} effect ({p['status']})"
-            if p["step"] in ("outbound", "return"):
-                st["returns" if p["step"] == "return" else "outbound"] += 1
+            self._record_effect(w, p)
             st["pending"] = None
             st["sequence"] = st.get("sequence", 0) + 1
             self.db.set_meta(self.key, st)
@@ -475,9 +517,13 @@ class CargoShuttleMission:
         if p and (p["batch"] != batch or p["usd"] != cost):
             return "plan changed while awaiting approval, reconcile prior request"
         scope = f"{self.key}:{w.company_id}:{w.stream_epoch}:{st.get('sequence', 0)}:{step}"
-        pending = {"step": step, "batch": batch, "tick": w.tick, "usd": cost, "status": "submitting"}
+        pending = {"step": step, "batch": batch, "tick": w.tick, "epoch": w.stream_epoch,
+                   "usd": cost, "status": "submitting"}
         if step == "deploy":
-            pending["label"] = w.payload_kits[batch[0]["kit_id"]]["label"]
+            kit = w.payload_kits[batch[0]["kit_id"]]
+            pending["label"] = batch[0].get("label") or kit["label"]
+        if step in ("return", "sell_export"):
+            pending["stock_before"] = float(_stock(w, w.home_spaceport_id).get(EXPORT, 0))
         if step == "supply":
             inv = _stock(w, w.home_spaceport_id)
             after = {}
@@ -554,6 +600,10 @@ def rehearse_cargo(catalog=None):
         try:
             mission = CargoShuttleMission(cfg, db, Dispatcher(db, None, live=False), cat)
             source, orbit = world.inventories[home], world.inventories[cfg.orbit]
+            # An offline logistics exercise, not a proof of profitable sourcing.
+            # Never model an NPC purchase of the export rejected at live t3113.
+            staged = {k: t for k, t in cfg.targets_t.items() if k not in EARTH_SPOT_INPUTS}
+            source.update(staged)
             for _ in range(64):
                 preview = mission.preview(world)
                 if preview["verdict"] != "act":
@@ -637,6 +687,7 @@ def rehearse_cargo(catalog=None):
             return {
                 "dry_run": True,
                 "assumed_arrivals": True,
+                "assumed_preexisting_stock_excluded_from_cost_t": staged,
                 "steps": sequence,
                 "trips": trips,
                 "estimated_lifter_fuel_and_stock_usd": round(4e6 - world.cash, 2),

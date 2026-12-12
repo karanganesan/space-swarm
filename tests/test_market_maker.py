@@ -36,7 +36,10 @@ def test_catalog_only_scans_all_pairs_and_distinguishes_savings_from_profit(cata
     ports = len(catalog["earth_spaceports"])
     assert set(result["hubs"]) == set(catalog["spot_prices_by_hub"])
     assert set(result["commodities"]) == set(catalog["spot_prices_earth"])
-    assert result["rail_pairs_scanned"] == ports * (ports - 1) * len(result["commodities"])
+    from groundseg.daemon.control import EARTH_SPOT_INPUTS
+    available = set(result["commodities"]) & EARTH_SPOT_INPUTS
+    assert result["rail_pairs_scanned"] == ports * (ports - 1) * len(available)
+    assert all(row["commodity"] in available for row in result["rail_savings"])
     assert result["rail_arbitrage"] == result["actions"] == []
     assert result["rail_savings"][0]["savings_usd"] > 0
     assert "net_profit_usd" not in result["rail_savings"][0]
@@ -341,3 +344,28 @@ def test_cancel_requires_current_ownership_and_unfilled_quantity(db):
             plan_market_maker(db, {}, cancel_order_ids=["our-order"])
     book(db, own)
     assert plan_market_maker(db, {}, cancel_order_ids=["our-order"])["actions"] == [A.cancel_market_order("our-order")]
+
+def test_earth_marks_never_create_phantom_supply_but_real_player_asks_work(db):
+    ports = [{"id": "earth_a", "lat_deg": 0, "lon_deg": 0},
+             {"id": "earth_b", "lat_deg": 0, "lon_deg": 1}]
+    cat = {"earth_spaceports": ports, "spot_prices_earth": {"refined_rare": 100}}
+    bid = order("buy", 10000, node="earth_b", commodity="refined_rare")
+    book(db, bid)
+    assert not scan_markets(db, cat)["rail_arbitrage"]
+    book(db, bid, order("sell", 6000, node="earth_a", commodity="refined_rare"), tick=101)
+    result = scan_markets(db, cat)
+    assert result["rail_arbitrage"][0]["buy_source"] == "ask"
+    assert result["rail_arbitrage"][0]["sell_source"] == "bid"
+
+
+def test_dispatcher_blocks_whole_mixed_batch_before_approval_or_post(db):
+    from groundseg import actions as actions
+    from groundseg.daemon.control import Dispatcher
+    dx = Dispatcher(db, None, live=True)
+    batch = [actions.spot_trade("earth", "silicon", 1.3), actions.spot_trade("earth", "refined_rare", .7)]
+    key, status = dx.submit("mixed", batch, 3115, "hold partial fill risk")
+    assert status == "rejected" and not dx.approval_gate.list_requests()
+    assert "refined_rare" in str(dict(db.outbox_get(key)))
+    # No change to selling physically returned goods or player-to-player trading.
+    _, status = dx.submit("export", [actions.spot_trade("earth", "refined_rare", -.7)], 3115, "sale")
+    assert status == "awaiting_approval" and len(dx.approval_gate.list_requests()) == 1

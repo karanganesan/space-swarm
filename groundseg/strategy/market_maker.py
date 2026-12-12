@@ -25,6 +25,7 @@ from typing import Any, Iterable, Mapping
 from .. import actions as A
 from ..config import ROOT
 from ..daemon.control import (
+    EARTH_SPOT_INPUTS,
     MANUFACTURING_COMMODITIES,
     PROPELLANT_COMMODITIES,
     Dispatcher,
@@ -254,7 +255,7 @@ def _rail(ports: dict, prices: dict, books: dict, radius: float, spread: float, 
         mid = prices.get((node, com))
         book = books.get((node, com), {})
         buys, sells = [], []
-        if mid:
+        if mid and com in EARTH_SPOT_INPUTS:
             buys.append(("spot", spot_buy_cost(mid, lot, com, spread=spread), lot))
             sells.append(("scrap", spot_sell_revenue(mid, 1.0), lot))
         if "ask" in book:
@@ -294,7 +295,7 @@ def _rail(ports: dict, prices: dict, books: dict, radius: float, spread: float, 
                 if best:
                     routes.append(best)
                 # A lower landed cost is useful even when buying to resell loses money.
-                if (source, com) in prices and (dest, com) in prices:
+                if com in EARTH_SPOT_INPUTS and (source, com) in prices and (dest, com) in prices:
                     local = inputs[dest][com][0][1]
                     shipping = lot * km * FREIGHT_USD_PER_T_KM
                     landed = supply[com][0][1] + shipping
