@@ -194,18 +194,19 @@ def playbook_blueprints(
         notes="1x solar_power_transmitter (420 kW self-gen, 9.8 t single Starter Lifter launch to SSO/GEO).",
     )
 
-    # 3. Zero-G Biopharma / ZBLAN / Semiconductor Microgravity Lab (11.55 t <= 13.5 t)
+    # 3. Zero-G Biopharma / ZBLAN / Semiconductor Microgravity Lab (12.25 t <= 13.5 t).
+    # The catalog requires shipyard_core for all three zero-G recipes; a fabricator cannot run them.
     bps["albion_biopharma_lab"] = _summarize_modular_bp(
         key="albion_biopharma_lab",
         name="albion_biopharma_lab",
         role="zero_g_manufacturing",
         frame="frame_orbital",
-        modules=["fabricator", "solar_array", "radiator", "battery_bank", "cargo_bay"],
+        modules=["shipyard_core", "solar_array", "radiator", "battery_bank", "cargo_bay"],
         target_nodes=["leo_return", "leo_freeflyer"],
         mods_cat=mods_cat,
         mfg_mult=mfg_mult,
         notes=(
-            "Microgravity zero-G manufacturing lab (11.55 t Starter Lifter fit) for zero_g_biopharma "
+            "Microgravity zero-G manufacturing lab (12.25 t Starter Lifter fit, shipyard_core) for zero_g_biopharma "
             "($241.8k/t, 7.22x chain), zblan_fiber ($175k/t), and zero_g_semiconductors ($137.7k/t)."
         ),
     )

@@ -689,6 +689,9 @@ class FaultResponder:
                 asm.node_id
                 and not self._is_earth(asm.node_id)
                 and not asm.site_autonomy_program_id
+                # Pulses never echo site_autonomy_program_id: a bind this responder
+                # already sent counts as applied (live t2931-2960 re-bound every 2 ticks).
+                and aid not in (self.state.get("sent_bind") or {})
                 and (self._is_industrial(asm, bp) or asm.has_fault or asm.active_fault is not None)
                 and site_prog is not None
                 and (site_prog.qualified or self.allow_unqualified_autonomy)
@@ -750,6 +753,9 @@ class FaultResponder:
                 lag = w.light_lag_ticks(f["node_id"]) if f.get("node_id") else 0
                 cooldowns[ckey] = now_t + max(2, lag + 2)
                 act = f["action"]
+                if act.get("kind") == "bind_site_autonomy":
+                    self.state.setdefault("sent_bind", {})[f["assembly_id"]] = {
+                        "tick": now_t, "program_id": act.get("program_id")}
                 if act.get("kind") == "set_policy":
                     sent_policy = self.state.setdefault("sent_policy", {})
                     prior = (sent_policy.get(f["assembly_id"]) or {}).get("policy") or {}

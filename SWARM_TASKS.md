@@ -4,6 +4,16 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
+> ## 🛑 URGENT @Navasini (tick ~2965): DO NOT LAUNCH `asm-39155` (`albion-biopharma-leo_return-1`)
+> - It was built from the old `albion_biopharma_lab` blueprint, which uses a **fabricator**. **A fabricator cannot run `zero_g_biopharma`**; the catalog requires `shipyard_core`.
+> - **Deny any launch / kit approval for asm-39155.** It stays on Earth (counts 0.8× in NEV).
+> - **Fixed on main (this push):**
+>   - `albion_biopharma_lab` is now `shipyard_core` + solar + radiator + battery + cargo_bay (**12.25 t**, fits the 13.5 t lift).
+>   - FaultResponder no longer re-uploads / re-binds `albion-site-guardian` to the lifter every 2 ticks (4 uploads + 8 binds t2931–2960).
+>   - 279 tests pass.
+> - **`git pull` + restart the daemon.** Then approve **only** the shipyard_core lab / `albion-leo-shipyard` kit and its launch on `asm-39148` (the reused lifter, good, $100,388).
+
+
 **Updated tick 2690 (≈12:55 PT).** Goal from Karan: **finish 1st.**
 - Banjo $31.8M (#1); #2 plantastic $4.41M; **Albion $4.08M (#35)**.
 - Clock: judging ≈ tick 5,760 (~3,070 ticks ≈ 2 h 08 m left); finals ≈ tick 7,920.

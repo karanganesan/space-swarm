@@ -547,6 +547,35 @@ def test_fault_responder_binds_site_guardian_to_faulted_orbital_lifter(db, snaps
     assert bind["assembly_id"] == "asm_starter_lifter_1"
 
 
+def test_fault_responder_binds_site_autonomy_once_for_faulted_orbital_asset(db, snapshot):
+    """Live t2931-2960: pulses never echo site_autonomy_program_id, so the faulted
+    lifter was re-uploaded/re-bound every 2 ticks. One upload + bind only."""
+    _grant_all(db)
+    snap = seed_world(db, snapshot, epoch=1, tick=20)
+    snap["inventories"] = {"leo_return": {}}
+    snap["assemblies"]["asm_lifter"] = {
+        "assembly_id": "asm_lifter",
+        "node_id": "leo_return",
+        "in_transit": False,
+        "health": 0.77,
+        "hardware": {"bus_temp_k": 263.4},
+        "has_fault": True,
+        "site_autonomy_program_id": None,
+    }
+    db.save_state_snapshot(20, True, snap)
+    client = FakeClient()
+    fr = FaultResponder(db, Dispatcher(db, client, live=True))
+    fr.tick(build_world(db))
+    kinds = [a["kind"] for _, batch, *_ in client.posts for a in batch]
+    assert kinds.count("bind_site_autonomy") == 1
+    for tick in range(21, 40):
+        emit_pulse(db, tick - 20, tick, epoch=1)
+        fr.tick(build_world(db))
+    kinds = [a["kind"] for _, batch, *_ in client.posts for a in batch]
+    assert kinds.count("bind_site_autonomy") == 1
+    assert kinds.count("upload_site_autonomy") <= 1
+
+
 # --------------------------------------------------------------------------- 6. OrbitalTransferMission
 def test_orbital_transfer_mission_lambert_and_pass_gating(db, snapshot, catalog):
     _grant_all(db)
