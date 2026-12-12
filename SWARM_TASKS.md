@@ -176,6 +176,10 @@ Script: `scripts/capsule_reentry_mc.py` (reproducible, read-only, fresh VM per f
 
 - [x] **Wave 1 (`0c68c9b`)** — Merged Karan PR #1 (`bce2c8f`) + Navasini/Karan `ApprovalGate` + GitHub governance + 490/490 multi-phase GNC + 75/75 Jiuquan local-twin qual + NEV Blitz & Winning Playbook (227/227 tests passing).
 - [x] **Architecture Doc (`0574c66`)** — `ARCHITECTURE.md` system diagram, module map, and zero-conflict integration slots.
+- [x] **Wave 2c — Tick 2946 Live Unblock (`336/336` tests passing: `278` root + `58` sim):**
+  - `asm-39148` (`albion-reused-lifter-1`, `-62%` S1 discount, `$88,436`) built at `earth_jiuquan`; `edge-39156` bound to `asm_starter_lifter_1` (fault cleared!).
+  - Fixed stale-pulse `bind_site_autonomy` loops in `control.py` (`FaultResponder` `bound_site_autonomy`) & `nev_blitz.py` (`bound_autonomy_aids` + skip Earth nodes + idempotent outbox recovery).
+  - Forced `packed=True` on Earth-built non-launcher orbital stations (`nev_blitz.py`), upgraded `albion_biopharma_lab` to `shipyard_core` (`12.25 t <= 13.5 t`, required by live catalog for `zero_g_biopharma`), and added top-level off-Earth `deploy_kit`.
 - [x] **Wave 2b — Live Root-Cause Fixes & Orbital Kit Delivery Loop (308/308 tests passing: 250 `pytest` + 58 `sim/tests`):**
   - [x] `groundseg/daemon/nev_blitz.py` + `tests/test_nev_blitz.py`: fixed `mission:revenue_fleet` deduplicated-outbox halt (`earth_pad_tariff` / `peering_policy` prior-tick recovery + `action_receipts` check), fixed `discover_orbital_shipyards` live `"tariff"` schema parsing (`asm-37670` `$3,500/t`, `asm-37117` `$5,500/t`), added end-to-end Phase A2 `albion-leo-shipyard` Earth→LEO launch + `deploy_kit` + BOM shuttle loop, capped biopharma capsule return at `5.5 t` (aligning with Claude P2), and seeded `fabricate_zero_g_semiconductors` when feedstock ready.
   - [x] `groundseg/daemon/control.py` + `tests/test_fleet_missions.py`: expanded `FaultResponder` (on top of PR #2 `sent_policy` spam fix) to bind `albion-site-guardian` to off-Earth faulted assemblies (`asm_starter_lifter_1`).

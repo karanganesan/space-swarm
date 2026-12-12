@@ -546,6 +546,12 @@ def test_fault_responder_binds_site_guardian_to_faulted_orbital_lifter(db, snaps
     bind = next(a for a in client.posts[0][1] if a["kind"] == "bind_site_autonomy")
     assert bind["assembly_id"] == "asm_starter_lifter_1"
 
+    # Subsequent pulses omit site_autonomy_program_id: FaultResponder must NOT re-send bind_site_autonomy
+    for t in range(21, 30):
+        emit_pulse(db, t - 20, t, epoch=1)
+        fr.tick(build_world(db))
+    assert sum(1 for _, b in client.posts for a in b if a["kind"] == "bind_site_autonomy") == 1
+
 
 def test_fault_responder_binds_site_autonomy_once_for_faulted_orbital_asset(db, snapshot):
     """Live t2931-2960: pulses never echo site_autonomy_program_id, so the faulted

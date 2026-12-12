@@ -1325,3 +1325,65 @@ def test_revenue_fleet_recovers_from_prior_tick_dedup_outbox_and_runs_phase_a2_k
     out4 = rev.tick(build_world(db))
     assert "deploy off-Earth PayloadKit" in out4 and "queued" in out4
     assert client.posts[-1][1][0] == {"kind": "deploy_kit", "kit_id": "kit-yard-1", "label": "albion-leo-shipyard"}
+
+
+def test_revenue_fleet_skips_earth_autonomy_bind_and_packs_biopharma_lab(db, snapshot, catalog):
+    snap = seed_world(
+        db,
+        snapshot,
+        tick=500,
+        cash=3_500_000.0,
+        earth_orbit_achieved=True,
+        peering_configured=True,
+        pad_public=True,
+    )
+    # Saturate beamed_energy & orbital_compute so albion_biopharma_lab is chosen
+    db.save_market_snapshot(
+        500,
+        "macro",
+        {
+            "tick": 500,
+            "sectors": {
+                "beamed_energy": {"base_price_usd": 480.0, "demand_capacity": 100.0, "tick_world_supply": 500.0},
+                "orbital_compute": {"base_price_usd": 620.0, "demand_capacity": 90.0, "tick_world_supply": 450.0},
+                "zero_g_manufacturing": {"base_price_usd": 175_000.0, "demand_capacity": 62.0, "tick_world_supply": 0.0},
+                "rare_metals": {"base_price_usd": 105_000.0, "demand_capacity": 135.0, "tick_world_supply": 0.0},
+            },
+        },
+    )
+    client = FakeClient()
+    gate = ApprovalGate(db)
+    gate.issue_grant(approver="navasini", scopes=("all",), max_usd=2_000_000.0)
+    dx = Dispatcher(db, client, live=True, approval_gate=gate)
+    rev = RevenueFleetMission(
+        NevBlitzConfig(enable_power_fleet=True, enable_compute_fleet=True, enable_zero_g_return=True, enable_utility_optimization=False),
+        db,
+        dx,
+        catalog,
+    )
+    # Pre-seed an unpacked Earth biopharma assembly (asm-earth-bio) in history: must NEVER try to bind site_autonomy on Earth!
+    snap["blueprints"]["bp-bio-1"] = {
+        "id": "bp-bio-1",
+        "name": "albion_biopharma_lab",
+        "frame": "frame_orbital",
+        "modules": ["shipyard_core", "solar_array", "radiator", "battery_bank", "cargo_bay"],
+    }
+    snap["assemblies"]["asm-earth-bio"] = {
+        "assembly_id": "asm-earth-bio",
+        "label": "albion-biopharma-leo_return-0",
+        "blueprint_id": "bp-bio-1",
+        "node_id": "earth_jiuquan",
+        "in_transit": False,
+        "site_autonomy_program_id": None,
+        "policy": {},
+        "utility_tariff": {},
+    }
+    db.save_state_snapshot(500, True, snap)
+
+    # Next build for albion_biopharma_lab on Earth MUST use packed=True!
+    out = rev.tick(build_world(db))
+    assert "queued" in out
+    act = client.posts[-1][1][0]
+    assert act["kind"] == "build_assembly"
+    assert act["blueprint_id"] == "bp-bio-1"
+    assert act["packed"] is True

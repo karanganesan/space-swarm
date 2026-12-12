@@ -1107,6 +1107,7 @@ class RevenueFleetMission:
             "peering_configured": False,
             "tariffed_assemblies": [],
             "tariffed_pads": [],
+            "bound_autonomy_aids": [],
             "deployed_kits": [],
             "shuttle_launches": [],
             "credit_draws": [],
@@ -1278,10 +1279,17 @@ class RevenueFleetMission:
                 if (asm.label in deployed_labels or aid in deployed_labels) and aid not in candidate_aids:
                     candidate_aids.append(aid)
 
+        done_bound = set(self.state.get("bound_autonomy_aids") or [])
         need_bind: list[str] = []
         for aid in candidate_aids:
+            if aid in done_bound:
+                continue
             asm = w.assemblies.get(aid)
-            if asm is None or asm.in_transit or asm.site_autonomy_program_id:
+            if asm is None or asm.in_transit or _is_earth_node(asm.node_id) or asm.site_autonomy_program_id:
+                continue
+            if self._has_ok_receipt("bound", aid):
+                done_bound.add(aid)
+                self.state["bound_autonomy_aids"] = sorted(done_bound)
                 continue
             need_bind.append(aid)
         if not need_bind:
@@ -1440,7 +1448,19 @@ class RevenueFleetMission:
             p = util_plans[0]
             return "act", (p["intent"], p["batch"], float(p["estimated_usd"]), p)
 
-        # 2. Bind `albion-site-guardian` to built revenue satellites
+        # 1b. Deploy any PayloadKit that has already arrived off-Earth ($0)
+        deployed = set(self.state.get("deployed_kits") or [])
+        for kid in sorted(w.payload_kits or {}):
+            if kid in deployed:
+                continue
+            kit = w.payload_kits[kid]
+            if isinstance(kit, dict) and kit.get("node_id") and not _is_earth_node(kit.get("node_id")):
+                label = str(kit.get("label") or kid)
+                act = A.deploy_kit(kid, label=label)
+                meta = {"tag": f"deploy_kit:{kid}", "kind": "deploy_kit", "kit_id": kid, "node_id": kit.get("node_id"), "label": label}
+                return "act", (f"deploy off-Earth PayloadKit {label} ({kid}) at {kit.get('node_id')}", [act], 0.0, meta)
+
+        # 2. Bind `albion-site-guardian` to built off-Earth revenue satellites
         autonomy_plan = self._plan_site_autonomy_binding(w)
         if autonomy_plan is not None:
             return "act", (
@@ -1739,7 +1759,8 @@ class RevenueFleetMission:
             sat_list_key = "built_zero_g_labs"
             sat_idx = len(self.state.get(sat_list_key) or []) + 1
             label = f"albion-biopharma-{opt['node_id']}-{sat_idx}"
-            act = A.build_assembly(bp_id, home_sp, label=label, packed=self.cfg.build_packed)
+            is_packed = True if opt_frame != "frame_launcher" else bool(self.cfg.build_packed)
+            act = A.build_assembly(bp_id, home_sp, label=label, packed=is_packed)
             meta = {
                 "tag": f"build_sat:{label}",
                 "kind": opt["category"],
@@ -1747,7 +1768,7 @@ class RevenueFleetMission:
                 "blueprint_id": bp_id,
                 "blueprint_name": bp_name,
                 "target_node": opt["node_id"],
-                "packed": self.cfg.build_packed,
+                "packed": is_packed,
             }
             return "act", (
                 f"build {label} ({opt['category']} -> {opt['node_id']}, payback {opt['payback_ticks']}t, est ${build_cost:,.0f})",
@@ -1963,8 +1984,8 @@ class RevenueFleetMission:
             klabel = str(kit.get("label") or kid)
             if has_own_shipyard and klabel == "albion-leo-fab":
                 continue
-            prio = 0 if "shipyard" in klabel else (1 if "fab" in klabel else 2)
-            est_m = float(kit.get("mass_t") or kit_mass_by_name.get(klabel, 11.1))
+            prio = 0 if ("shipyard" in klabel or "biopharma" in klabel) else (1 if "fab" in klabel else 2)
+            est_m = float(kit.get("mass_t") or kit_mass_by_name.get(klabel, 12.25 if "biopharma" in klabel else 11.1))
             earth_kits.append((prio, kid, klabel, est_m))
         if earth_kits:
             earth_kits.sort()
@@ -1973,8 +1994,8 @@ class RevenueFleetMission:
             headroom = max(0.0, 13.3 - kmass)
             if headroom >= 2.0 and "shipyard" in klabel:
                 seed_cargo = {"refined_rare": 0.70, "silicon": 1.30}
-            elif headroom >= 1.2:
-                seed_cargo = {"refined_rare": round(min(0.60, headroom * 0.4), 2), "silicon": round(min(1.00, headroom * 0.6), 2)}
+            elif headroom >= 1.0:
+                seed_cargo = {"refined_rare": round(min(0.40, headroom * 0.4), 2), "silicon": round(min(0.60, headroom * 0.6), 2)}
             return self._plan_earth_to_leo_flight(
                 w, home_sp, dest_node="leo_return", kits=[kid], cargo=seed_cargo, flight_tag=f"kit:{klabel}",
             )
@@ -2048,6 +2069,12 @@ class RevenueFleetMission:
             if meta["spaceport_id"] not in arr:
                 arr.append(meta["spaceport_id"])
             st["tariffed_pads"] = arr
+        elif tag.startswith("bind_autonomy:"):
+            aid = tag.split(":", 1)[1]
+            arr = list(st.get("bound_autonomy_aids") or [])
+            if aid and aid not in arr:
+                arr.append(aid)
+            st["bound_autonomy_aids"] = arr
         elif kind == "register_blueprint" and meta.get("blueprint_name"):
             reg = st.setdefault("registered_blueprints", {})
             reg[meta["blueprint_name"]] = cid or meta["blueprint_name"]
@@ -2330,7 +2357,7 @@ class RevenueFleetMission:
                         self.save()
                         return "confirmed (prior outbox)"
                 elif (
-                    tag.startswith(("earth_pad_tariff:", "peering_policy", "utility_tariff:"))
+                    tag.startswith(("earth_pad_tariff:", "peering_policy", "utility_tariff:", "bind_autonomy:"))
                     and int(w.tick) - prior_tick > RECEIPT_TIMEOUT_TICKS
                 ):
                     self._apply_confirmed_meta(meta, batch, [], w)
