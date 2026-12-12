@@ -1,0 +1,18 @@
+[project]
+name = "groundseg"
+version = "0.1.0"
+description = "Albion Ground Segment for Space Race v18.4: stream ingestor, solvers, RK4 twin, flight software, control daemon"
+requires-python = ">=3.11"
+dependencies = ["websockets>=13", "numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+gs = "groundseg.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["groundseg*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
