@@ -150,10 +150,11 @@ def step_site(telem, mem):
                     duty = min(duty, 0.15 if batt < 0.40 else 0.35)
 
     cme = telem.get("cme_eta_ticks", 99)
-    if cme != None and cme <= 3:
+    if cme != None and cme >= 1 and cme <= 3:
         cmd["edac_scrub"] = True
-        duty = min(duty, 0.25 if cme <= 0 else (0.40 if cme <= 1 else (0.65 if batt < 0.85 else 0.80)))
+        duty = min(duty, 0.40 if cme <= 1 else (0.65 if batt < 0.85 else 0.80))
     if flare:
+        cmd["edac_scrub"] = True
         duty = min(duty, 0.25)
     if telem.get("has_active_fault"):
         duty = min(duty, 0.5)

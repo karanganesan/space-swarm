@@ -470,9 +470,12 @@ def test_site_guardian_predictive_eclipse_and_cme_safe_mode():
     # Pre-CME 3 ticks out -> proactive EDAC scrub and load reduction
     cmd_cme3, _ = run("albion-site-guardian", {"cme_eta_ticks": 3, "battery_pct": 0.70, "bus_temp_k": 290.0})
     assert cmd_cme3["edac_scrub"] is True and cmd_cme3["duty_cycle"] <= 0.65
-    # Active CME (eta=0) -> deep safe mode <= 0.25 duty
-    cmd_cme0, _ = run("albion-site-guardian", {"cme_eta_ticks": 0, "battery_pct": 0.90, "bus_temp_k": 290.0})
+    # Active CME (eta=0, flare_active=True) -> deep safe mode <= 0.25 duty
+    cmd_cme0, _ = run("albion-site-guardian", {"cme_eta_ticks": 0, "flare_active": True, "battery_pct": 0.90, "bus_temp_k": 290.0})
     assert cmd_cme0["edac_scrub"] is True and cmd_cme0["duty_cycle"] <= 0.25
+    # Nominal space with cme_eta_ticks=0 and flare_active=False must stay at full 1.0 duty!
+    cmd_nom, _ = run("albion-site-guardian", {"cme_eta_ticks": 0, "flare_active": False, "battery_pct": 1.0, "bus_temp_k": 276.0, "solar_flux": 0.66, "ticks_to_lighting_change": 0, "env_temp_k": 200.0})
+    assert cmd_nom["duty_cycle"] == 1.0
     # Coolant loop A pressure failure fails over to loop B
     cmd_loop, _ = run("albion-site-guardian", {"bus_temp_k": 280.0, "loop_a_kpa": 50.0, "loop_b_kpa": 250.0})
     assert cmd_loop["coolant_loop"] == 2

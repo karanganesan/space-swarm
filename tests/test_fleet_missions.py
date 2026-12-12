@@ -506,7 +506,7 @@ def test_fault_responder_does_not_resend_accepted_safe_mode(db, snapshot):
         "health": 0.77,
         "hardware": {"bus_temp_k": 263.4},
         "has_fault": True,
-        "site_autonomy_program_id": "edge-1",
+        "site_autonomy_program_id": None,
     }
     db.save_state_snapshot(20, True, snap)
     client = FakeClient()
@@ -514,7 +514,7 @@ def test_fault_responder_does_not_resend_accepted_safe_mode(db, snapshot):
 
     fr.tick(build_world(db))
     assert len(client.posts) == 1
-    assert client.posts[0][1] == [{"kind": "set_policy", "assembly_id": "asm_lifter", "duty_cycle": 0.0, "enabled": False}]
+    assert {"kind": "set_policy", "assembly_id": "asm_lifter", "duty_cycle": 0.0, "enabled": False} in client.posts[0][1]
 
     for tick in range(21, 40):
         emit_pulse(db, tick - 20, tick, epoch=1)

@@ -762,6 +762,13 @@ class FaultResponder:
                         policy_aids.add(aid)
 
             # 2. Active fault
+            has_autonomy = bool(asm.site_autonomy_program_id) or (
+                self.db.conn.execute(
+                    "SELECT 1 FROM action_receipts WHERE ok=1 AND summary LIKE ? AND summary LIKE '%Edge Site Autonomy%' LIMIT 1",
+                    (f"%to {aid}%",),
+                ).fetchone()
+                is not None
+            )
             if asm.has_fault or asm.active_fault is not None:
                 if self._can_repair(w, asm, blocked_repairs):
                     findings.append({
@@ -773,16 +780,31 @@ class FaultResponder:
                         "action": {"kind": "repair_assembly", "assembly_id": aid},
                     })
                     repaired_aids.add(aid)
-                elif aid not in policy_aids and (pol.get("enabled") is not False or float(pol.get("duty_cycle", 1.0)) > 0.0):
+                elif not has_autonomy and aid not in policy_aids and (pol.get("enabled") is not False or float(pol.get("duty_cycle", 1.0)) > 0.0):
                     findings.append({
                         "priority": 2,
                         "fault_type": "active_fault",
                         "assembly_id": aid,
                         "node_id": asm.node_id,
-                        "reason": f"active fault ({asm.active_fault or 'flag'}) without parts -> safe mode",
+                        "reason": f"active fault ({asm.active_fault or 'flag'}) without parts/autonomy -> safe mode",
                         "action": {"kind": "set_policy", "assembly_id": aid, "duty_cycle": 0.0, "enabled": False},
                     })
                     policy_aids.add(aid)
+            elif (
+                aid not in policy_aids
+                and pol.get("enabled") is False
+                and (asm.bus_temp_k is None or asm.bus_temp_k < 345.0)
+                and (asm.health is None or asm.health > 0.15)
+            ):
+                findings.append({
+                    "priority": 2,
+                    "fault_type": "restore_enabled",
+                    "assembly_id": aid,
+                    "node_id": asm.node_id,
+                    "reason": "healthy disabled assembly -> restore enabled=True, duty_cycle=1.0",
+                    "action": {"kind": "set_policy", "assembly_id": aid, "duty_cycle": 1.0, "enabled": True},
+                })
+                policy_aids.add(aid)
 
             # 3. Low health (< 0.85) with local structural_parts or on Earth
             if (
