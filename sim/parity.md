@@ -1,4 +1,24 @@
-# Check one first-orbit flight against both local models
+# First-orbit comparison
+
+## What the recorded ascent established
+
+At tick 2187 the live Jiuquan flight `flt-38394` reached **219.896 × 251.757 km** and recovered the booster. This was a live flight. The separate paid stand response was unavailable in this checkout. No paid test is needed to reproduce this comparison.
+
+The earlier Groundseg rehearsal used the 407 km destination shell for guidance. The observations fit a **220 km parking target**. The recorded shear was 6.22 m/s. The full launcher mass and initial tangential velocity match zero cargo and a 124.734° heading on the descending branch. The ascent binding name included `80bf729e`. A name alone does not authenticate the uploaded bytes.
+
+| Case | Periapsis (km) | Apoapsis (km) | Peak pressure (kPa) |
+|---|---:|---:|---:|
+| Groundseg, 407 km, nominal | 187.745 | 198.984 | 27.657 |
+| Groundseg, 220 km, nominal | 219.747 | 235.004 | 27.657 |
+| Flight lab v1, 220 km, fitted multipliers | 219.885 | 249.272 | 27.790 |
+| Flight lab v2, 220 km, fitted multipliers | 219.896 | 251.757 | 27.802 |
+| Recorded flight | 219.896 | 251.757 | 27.802 |
+
+We inferred the three dispersion values from the initial Mach number, dynamic pressure and first 15 seconds of full-throttle mass loss. The pressure and nozzle factors cancel in the mass flow equation. The observed sign of the wind is consistent with later samples. The solver keeps thrust and start-of-step mass fixed through each 0.5 s interval, including release steps, while recalculating the air and drag at every RK4 stage. The displayed load adds thrust and drag magnitudes, the forces retain direction in the dynamics, heat is measured even with a fairing, and vacuum Mach uses 300 m/s. The server duration includes the cutoff interval.
+
+On this single retrospective fit, all **35** ascent timestamps aligned. The maximum measured altitude and downrange errors were below 0.001 m and both apsides agreed within 0.001 m. No interpolation was used. Refer to the [regression](tests/test_flight.py) for the specific inputs and tolerances. The server seed, exact program bytes and target were not transmitted. This fit does not validate the booster model, unobserved substeps, different payloads or the stand. The 64 sparse booster samples are available for separate comparison. Keep raw captures local.
+
+## Check a separate flight against both local models
 
 Run these commands from the repository root. Only Karan or Navasini may authorize the **single $2,000 stand run** in step 2. If you already have a response, skip that step. The [offline checker](tools/parity.py) never calls the service or changes qualification. Keep all evidence in the ignored `sim/runs/` directory.
 

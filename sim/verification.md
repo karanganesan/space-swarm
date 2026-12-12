@@ -61,7 +61,7 @@ These rounded values show positive initial acceleration under the stated assumpt
 
 ### One conditional half-step
 
-[checks.json](reference/checks.json) → `conditional_first_step` uses the baseline above. Fix mass, thrust vector, density and `Cd(M=0) × A` at the start, evaluate gravity, curvature, relative speed and drag at each classical RK4 substep, and debit propellant after the step. Use the cookbook zero-drag guard at airspeed ≤ 1e−6 m/s. The guard and update order belong to this test case. A real server trace could support a different order.
+[checks.json](reference/checks.json) → `conditional_first_step` uses the baseline above. Fix mass, thrust vector, density and `Cd(M=0) × A` at the start, evaluate gravity, curvature, relative speed and drag at each classical RK4 substep, and debit propellant after the step. Use the cookbook zero-drag guard at airspeed ≤ 1e−6 m/s. The guard and update order belong to this test case. The first [live playback](parity.md) supports a different order. The current solver uses `playback_first_step` in the same file, recomputing density, wind, sound speed and drag at the four substeps. The old conditional calculation below remains available to reproduce the earlier solver.
 
 | Quantity at 0.5 s | High-precision calculation, rounded for display | Independent binary64 calculation on this Mac |
 |---|---:|---:|

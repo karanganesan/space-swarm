@@ -104,7 +104,8 @@ def test_cli_report_and_sim_compare_round_trip(saved, qualification, tmp_path, c
         check=True,
     )
     assert (
-        json.loads(result.stdout)["local_minus_reference"] == report["frozen"]["local_minus_reference"]
+        json.loads(result.stdout)["local_minus_reference"]
+        == report["frozen"]["local_minus_reference"]
     )
     assert parity.main(args) == 2  # never overwrite an existing observation
     assert json.loads(source.read_text()) == qualification
@@ -145,7 +146,9 @@ def test_only_independent_fields_match(saved, qualification):
         ("booster_program", None),
     ],
 )
-def test_conflicts_in_response_are_not_masked_by_wrapper(saved, qualification, tmp_path, key, value):
+def test_conflicts_in_response_are_not_masked_by_wrapper(
+    saved, qualification, tmp_path, key, value
+):
     directory, _ = saved
     qualification["runs"][0]["response"][key] = value
     dest = tmp_path / "reference.json"
@@ -171,7 +174,11 @@ def test_playback_exact_times_aliases_first_difference_and_rounding(saved):
     report = parity.check(directory, {"kind": "flight_playback", "data": response})
     trace = report["frozen"]["ascent"]
     assert trace["aligned"] == 2 and trace["reference_count"] == 3
-    assert trace["first_difference"] == {"t": 0, "field": "alt_m", "local_minus_reference": -2}
+    assert trace["first_difference"] == {
+        "t": 0,
+        "field": "alt_m",
+        "local_minus_reference": -2,
+    }
     assert trace["fields"]["dyn_pressure_pa"]["count"] == 1
     assert trace["fields"]["alt_m"]["rms"] == 2
     assert "v_radial_ms" in trace["fields"]
@@ -192,7 +199,11 @@ def test_wrong_playback_never_exports(saved, tmp_path, capsys):
         json.dumps(
             {
                 "kind": "flight_playback",
-                "data": {"assembly_id": "other", "to_node": "leo_equatorial", "outcome": "success"},
+                "data": {
+                    "assembly_id": "other",
+                    "to_node": "leo_equatorial",
+                    "outcome": "success",
+                },
             }
         )
     )
@@ -218,7 +229,10 @@ def test_bad_measurements_and_mixed_phases(saved, tmp_path):
     result = {"flight_time_s": 500, "peak_q_pa": "28 kPa", "peak_g_load": True}
     export = tmp_path / "normalized.json"
     report = parity.check(directory, result, export)
-    assert set(report["coverage"]["invalid_summary_fields"]) == {"peak_q_pa", "peak_g_load"}
+    assert set(report["coverage"]["invalid_summary_fields"]) == {
+        "peak_q_pa",
+        "peak_g_load",
+    }
     assert json.loads(export.read_text())["peak_q_pa"] is None
     result["telemetry"] = [{"phase": "booster_landing", "t": 0}]
     assert "phase" in parity.check(directory, result)["inputs"]["differences"]
@@ -228,7 +242,9 @@ def test_sqlite_uses_explicit_id_and_never_initializes_database(saved, qualifica
     directory, _ = saved
     path = tmp_path / "fixture ?#1.sqlite3"
     with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE hitl_runs(id, program_name, sha256, stand, phase_or_scenario, data)")
+        db.execute(
+            "CREATE TABLE hitl_runs(id, program_name, sha256, stand, phase_or_scenario, data)"
+        )
         db.execute("CREATE TABLE flights(id, data)")
         data = {
             **qualification["runs"][0],
@@ -246,7 +262,10 @@ def test_sqlite_uses_explicit_id_and_never_initializes_database(saved, qualifica
     before = path.read_bytes()
     report = parity.check(directory, parity.read_db(path, 7, None))
     assert report["inputs"] == parity.check(directory, qualification)["inputs"]
-    assert report["observed"] == parity.check(directory, parity.read_db(path, None, "flt-2"))["observed"]
+    assert (
+        report["observed"]
+        == parity.check(directory, parity.read_db(path, None, "flt-2"))["observed"]
+    )
     with pytest.raises(ValueError):
         parity.read_db(path, 8, None)
     with pytest.raises(ValueError):
@@ -272,3 +291,13 @@ def test_invalid_evidence_and_modified_local_trace(saved, qualification, tmp_pat
     (tmp_path / "local.json").write_text("{}")
     with pytest.raises(ValueError, match="differs"):
         parity.check(tmp_path, qualification)
+
+
+def test_normalize_server_t_s_and_reject_conflicting_aliases():
+    data = [{"t_s": 0, "alt_m": 4}, {"t_s": 15, "alt_m": 2.5}]
+    assert parity.normalize(data) == [{"t": 0, "alt_m": 4}, {"t": 15, "alt_m": 2.5}]
+    assert parity.normalize(data, booster=True) == parity.normalize(data)
+    with pytest.raises(ValueError, match="conflicting"):
+        parity.normalize([{"t": 0, "t_s": 1}])
+    with pytest.raises(ValueError, match="duplicate"):
+        parity.normalize([{"t_s": 0}, {"t": 0}])

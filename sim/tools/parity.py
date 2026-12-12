@@ -14,7 +14,7 @@ from groundseg.twin.flight import FlightConfig, FlightTwin
 from groundseg.twin.vehicle import VehicleModel
 from groundseg.twin.vm import VmProgram
 
-from simtwin.experiments import comparable
+from simtwin.experiments import comparable, sample_time
 from simtwin.flight import fly
 from simtwin.model import BLUEPRINT, DT, FLOOR, SITE, Case
 
@@ -232,7 +232,9 @@ def audit_inputs(expected, evidence):
                 key = "source_sha256" if key == "script" else "booster_sha256"
                 value = hashlib.sha256(value.encode()).hexdigest()
             key = aliases.get(key, key)
-            if key in checks and (value is not None or key in ("dispersion_seed", "booster_program")):
+            if key in checks and (
+                value is not None or key in ("dispersion_seed", "booster_program")
+            ):
                 observed.setdefault(key, []).append(value)
     # Target and phase may only be visible on VM telemetry. Wind there is altitude-dependent.
     for row in evidence[-1].get("telemetry") or []:
@@ -267,9 +269,9 @@ def normalize(rows, booster=False):
     output = []
     seen = set()
     for row in rows:
-        if not isinstance(row, dict) or not number(row.get("t")):
+        t = sample_time(row)
+        if t is None:
             continue
-        t = row["t"]
         if t in seen:
             raise ValueError(f"duplicate telemetry timestamp {t}")
         seen.add(t)
@@ -295,7 +297,9 @@ def trace_errors(local, observed):
     first = None
     for key in SENSORS:
         errors = [
-            (ours[t][key] - theirs[t][key], t) for t in common if key in ours[t] and key in theirs[t]
+            (ours[t][key] - theirs[t][key], t)
+            for t in common
+            if key in ours[t] and key in theirs[t]
         ]
         if not errors:
             continue
@@ -330,7 +334,9 @@ def compare_prediction(prediction, rows, reference):
         "outcome": prediction["outcome"],
         "events": prediction["events"],
         "outcome_agrees": (
-            prediction["outcome"] == reference["outcome"] if reference["outcome"] is not None else None
+            prediction["outcome"] == reference["outcome"]
+            if reference["outcome"] is not None
+            else None
         ),
         "local_minus_reference": differences,
         "unavailable": sorted(set(METRICS) - differences.keys()),
@@ -445,7 +451,14 @@ def main(argv=None):
             report = check(args.directory, record, args.export)
         print(json.dumps(report, indent=2, allow_nan=False))
         return int(report["inputs"].get("status") == "mismatch")
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, ArithmeticError) as exc:
+    except (
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        KeyError,
+        TypeError,
+        ArithmeticError,
+    ) as exc:
         print(f"parity: {exc}", file=sys.stderr)
         return 2
 

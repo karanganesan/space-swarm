@@ -202,7 +202,9 @@ data = {
         "area_m2": A,
         "fineness": fin,
         "cd_base": base,
-        "samples": [{"mach": m, "cd": Cd(m)} for m in map(q, ["0", "1.05", "1.25", "1.250001", "4"])],
+        "samples": [
+            {"mach": m, "cd": Cd(m)} for m in map(q, ["0", "1.05", "1.25", "1.250001", "4"])
+        ],
     },
     "pad_nominal": {
         "local_g_ms2": mu / R**2,
@@ -235,15 +237,22 @@ u = cases[0]["v_rot_ms"]
 zero = mp.matrix([0, 0, 0, 0])
 
 
-def slope(v):
+def slope(v, refresh=False):
     alt, _down, vr, vt_minus_u = v
     r = R + alt
     vt = u + vt_minus_u
     va = vt_minus_u - u * alt / R
     mag = mp.sqrt(vr**2 + va**2)
-    beta = pad["rho_kg_m3"] * A * Cd(q(0)) * mag / (2 * gross * 1000) if mag > q("1e-6") else q(0)
+    layer = atm(alt) if refresh else pad
+    mach = mag / layer["sound_ms"] if refresh else q(0)
+    beta = layer["rho_kg_m3"] * A * Cd(mach) * mag / (2 * gross * 1000) if mag > q("1e-6") else q(0)
     return mp.matrix(
-        [vr, va * R / r, F / gross - beta * vr - mu / r**2 + vt**2 / r, -beta * va - vr * vt / r]
+        [
+            vr,
+            va * R / r,
+            F / gross - beta * vr - mu / r**2 + vt**2 / r,
+            -beta * va - vr * vt / r,
+        ]
     )
 
 
@@ -262,6 +271,21 @@ data["conditional_first_step"] = {
     "v_tangential_ms": u + v[3],
     "stage_fuel_t": s1["propellant_mass_t"] - x["flow_t_per_s"] * dt,
     "mass_t": gross - x["flow_t_per_s"] * dt,
+}
+
+
+k1 = slope(zero, True)
+k2 = slope(dt * k1 / 2, True)
+k3 = slope(dt * k2 / 2, True)
+k4 = slope(dt * k3, True)
+v = dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6
+data["playback_first_step"] = {
+    **data["conditional_first_step"],
+    "model": "RK4 with density, sound speed and drag refreshed at every stage. Initial mass and thrust held.",
+    "alt_m": v[0],
+    "downrange_m": v[1],
+    "v_radial_ms": v[2],
+    "v_tangential_ms": u + v[3],
 }
 
 

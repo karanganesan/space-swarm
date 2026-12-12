@@ -288,5 +288,16 @@
     "v_tangential_ms": 351.22834742445019409286203757784,
     "stage_fuel_t": 408.85461384030000394029061761217,
     "mass_t": 566.29791149916287894029061761217
+  },
+  "playback_first_step": {
+    "case": "baseline",
+    "model": "RK4 with density, sound speed and drag refreshed at every stage. Initial mass and thrust held.",
+    "t_s": 0.5,
+    "alt_m": 0.28728447252141202086839348783734,
+    "downrange_m": -0.0000052792563350097594880859464358226,
+    "v_radial_ms": 1.1491375597936918709950192651964,
+    "v_tangential_ms": 351.22834742445019362313453557584,
+    "stage_fuel_t": 408.85461384030000394029061761217,
+    "mass_t": 566.29791149916287894029061761217
   }
 }

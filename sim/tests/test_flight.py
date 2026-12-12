@@ -37,7 +37,7 @@ def test_first_step():
     assert a["speed_ms"] == a["rot_vel_ms"] == a["orbital_speed_ms"]
     assert b["escape_vel_ms"] == a["escape_vel_ms"]
     assert b["t"] == 0.5 and b["downrange_m"] < 0
-    for field, expected in CHECKS["conditional_first_step"].items():
+    for field, expected in CHECKS["playback_first_step"].items():
         if field in ("case", "model", "t_s"):
             continue
         assert abs(b[field] - expected) <= (2e-9 if field == "alt_m" else 1e-12)
@@ -81,7 +81,10 @@ def test_dry_tanks_partial_step_and_payload_cap():
     assert 0 < row["powered_s"] < DT
     assert run["summary"]["burned_t"] == pytest.approx(0.41)
     assert run["summary"]["stage_fuel_t"] == 0
-    assert Stack(Case(payload=10000), Dispersion()).mass == Stack(Case(payload=5000), Dispersion()).mass
+    assert (
+        Stack(Case(payload=10000), Dispersion()).mass
+        == Stack(Case(payload=5000), Dispersion()).mass
+    )
 
 
 def test_release_mass_and_aero():
@@ -125,7 +128,11 @@ def test_thresholds_are_strict():
     }
     d = {"lateral_q_pa": 4200}
     assert not violation(x, d)
-    for key, status in [("dyn_pressure_pa", "max_q"), ("g_load", "load"), ("heat_flux_wm2", "heating")]:
+    for key, status in [
+        ("dyn_pressure_pa", "max_q"),
+        ("g_load", "load"),
+        ("heat_flux_wm2", "heating"),
+    ]:
         assert violation({**x, key: math.nextafter(x[key], math.inf)}, d) == status
     d["lateral_q_pa"] = math.nextafter(4200, math.inf)
     assert violation(x, d) == "lateral_q"
@@ -178,7 +185,12 @@ def test_crosscheck_programs():
 
 def test_compare_matches_exact_times_and_handles_missing_fields():
     run = fly(VERTICAL, Case(duration=1))
-    b = {"data": {"flight_time_s": 1, "telemetry": [{"t": 0, "alt_m": 3}, {"t": 0.25, "alt_m": 999}]}}
+    b = {
+        "data": {
+            "flight_time_s": 1,
+            "telemetry": [{"t": 0, "alt_m": 3}, {"t": 0.25, "alt_m": 999}],
+        }
+    }
     report = compare(run, b)
     assert report["aligned"] == 1
     assert report["trajectory"]["alt_m"]["worst_signed"] == -3
@@ -187,3 +199,44 @@ def test_compare_matches_exact_times_and_handles_missing_fields():
     with pytest.raises(ValueError):
         compare(run, {})
     assert "__RUN__" not in render(run)
+
+
+def test_albion_ascent_reconstruction():
+    """Regression on rounded flight summaries. This is a fit, not a qualification run."""
+    source = registry.get("albion-ascent")
+    if not source.sha256.startswith("80bf729e"):
+        pytest.skip("The ascent program has changed since the reference flight")
+    run = fly(
+        source.source,
+        Case(az=124.734, wind=6.22, target=220000),
+        disp=Dispersion(atm=0.9957057066507056, thrust=1.00601745550509, wind=-0.1469573167781102),
+    )
+    s = run["summary"]
+    assert s["success"] and s["t"] == 513.0 and s["flight_time_s"] == 513.5
+    assert [e["t"] for e in run["events"]] == [157, 231.5, 513]
+    assert abs(s["periapsis_m"] - 219895.769562) < 0.001
+    assert abs(s["apoapsis_m"] - 251756.747624) < 0.001
+    assert abs(s["peaks"]["dyn_pressure_pa"] - 27801.759207) < 0.001
+    assert abs(s["peaks"]["heat_flux_wm2"] - 32254.162528) < 0.001
+    assert abs(s["peaks"]["g_load"] - 3.975691023435) < 1e-9
+    assert abs(s["peaks"]["mach"] - 24.957879234802) < 1e-9
+    assert abs(s["delta_v_expended_ms"] - 9311.069030) < 1e-5
+    assert abs(s["stage_fuel_t"] - 19.555971316856) < 1e-9
+    assert abs(run["trajectory"][0]["g_load"] - 1.242085700724) < 1e-9
+    assert abs(run["trajectory"][150]["alt_m"] - 10941.61604) < 1e-5
+
+
+def test_raw_playback_uses_t_s_and_rejects_ambiguous_times():
+    run = fly(VERTICAL, Case(duration=1))
+    raw = {
+        "flight_time_s": 1,
+        "telemetry": [{"t_s": 0, "alt_m": 0}, {"t_s": 1, "alt_m": 5}],
+    }
+    report = compare(run, raw)
+    assert report["aligned"] == 2 and report["trajectory"]["alt_m"]["t"] == 1
+    raw["telemetry"].append({"t": 0})
+    with pytest.raises(ValueError, match="duplicate"):
+        compare(run, raw)
+    raw["telemetry"][-1] = {"t": 0.5, "t_s": 1}
+    with pytest.raises(ValueError, match="conflicting"):
+        compare(run, raw)
