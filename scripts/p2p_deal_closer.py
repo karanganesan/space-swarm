@@ -43,6 +43,16 @@ FEATURED_PROGRAMS: dict[str, dict[str, Any]] = {
     "edge-42053": {"label": "LEO Thermal-Safe FDIR Guardian", "min_price_usd": 5_000.0},
 }
 
+FEATURED_BLUEPRINTS: dict[str, dict[str, Any]] = {
+    "bp-42652": {"label": "albion-leo-hybrid-122", "min_price_usd": 3_900.0},
+    "bp-39366": {"label": "albion-leo-shipyard", "min_price_usd": 25_000.0},
+    "bp-41677": {"label": "albion-heavy-mk1", "min_price_usd": 12_000.0},
+}
+
+# Banjo (co-36927) explicitly withdrew at t4598 — never message or pitch again
+DO_NOT_CONTACT_COMPANIES: frozenset[str] = frozenset({"co-36927"})
+WITHDRAWAL_MARKERS: tuple[str, ...] = ("withdraw", "disregard", "no contract will be proposed", "do not contact")
+
 TARGET_REPAIR_SATS = ("asm-41250", "asm-41261", "asm-41281")
 AVIONICS_PER_SAT_T = 0.17
 PARTS_TOTAL_NEEDED_T = 0.95
@@ -186,12 +196,14 @@ def inspect_incoming_contracts(
                     reasons.append(f"payment ${payment:,.0f} below floor ${min_p:,.0f} for {pid}")
         elif tkind == "blueprint_license":
             bpid = str(terms.get("blueprint_id") or "")
-            if bpid not in ctx["blueprints"]:
+            if bpid not in ctx["blueprints"] and bpid not in FEATURED_BLUEPRINTS:
                 reasons.append(f"blueprint {bpid!r} not owned")
-            elif payment >= 5_000.0:
-                profitable = True
             else:
-                reasons.append(f"blueprint license payment ${payment:,.0f} < $5,000 floor")
+                min_bp = float((FEATURED_BLUEPRINTS.get(bpid) or {}).get("min_price_usd", 5_000.0))
+                if payment >= min_bp:
+                    profitable = True
+                else:
+                    reasons.append(f"blueprint license payment ${payment:,.0f} < ${min_bp:,.0f} floor for {bpid}")
         elif tkind == "commodity_delivery":
             nid = str(terms.get("node_id") or "")
             com = str(terms.get("commodity") or "")
@@ -233,6 +245,23 @@ def inspect_incoming_contracts(
     return evaluated
 
 
+def _withdrawn_companies(conn: sqlite3.Connection, my_id: str) -> set[str]:
+    """Return company IDs on the hard do-not-contact list or whose latest inbound DM withdrew."""
+    blocked = set(DO_NOT_CONTACT_COMPANIES)
+    latest_by_sender: dict[str, str] = {}
+    for r in conn.execute(
+        "SELECT sender_id, topic, body FROM dms WHERE recipient_id=? AND sender_id!=? ORDER BY tick DESC",
+        (my_id, my_id),
+    ).fetchall():
+        sid = str(r["sender_id"] or "")
+        if sid and sid not in latest_by_sender:
+            latest_by_sender[sid] = (str(r["topic"] or "") + " " + str(r["body"] or "")).lower()
+    for sid, text in latest_by_sender.items():
+        if any(m in text for m in WITHDRAWAL_MARKERS):
+            blocked.add(sid)
+    return blocked
+
+
 # --------------------------------------------------------------------------- 2. Zero-Booster Bundle Comms & Buyer DMs
 def find_zero_booster_targets(
     conn: sqlite3.Connection,
@@ -244,6 +273,7 @@ def find_zero_booster_targets(
     """Identify active teams with `booster_recovered_count == 0` and build `$0`-cost bundle DM offers."""
     my_id = ctx["company_id"]
     now_tick = int(ctx["tick"])
+    blocked = _withdrawn_companies(conn, my_id)
 
     recent_recipients: set[str] = set()
     for r in conn.execute(
@@ -261,7 +291,7 @@ def find_zero_booster_targets(
             continue
         sc = entry.get("score") if isinstance(entry.get("score"), dict) else entry
         cid = str(entry.get("company_id") or sc.get("company_id") or "")
-        if not cid or cid == my_id or cid in recent_recipients:
+        if not cid or cid == my_id or cid in recent_recipients or cid in blocked:
             continue
         bst = int(sc.get("booster_recovered_count") or 0)
         orb = bool(sc.get("earth_orbit_achieved"))
@@ -301,8 +331,9 @@ def find_zero_booster_targets(
 
 
 def find_buyer_dm_leads(conn: sqlite3.Connection, ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """Surface recent inbound buyer DMs (e.g. blueprint_license / berth inquiries)."""
+    """Surface recent inbound buyer DMs, excluding withdrawn counterparties (e.g. Banjo co-36927)."""
     my_id = ctx["company_id"]
+    blocked = _withdrawn_companies(conn, my_id)
     leads: list[dict[str, Any]] = []
     rows = conn.execute(
         "SELECT tick, sender_id, topic, body FROM dms WHERE recipient_id=? AND sender_id!=? ORDER BY tick DESC LIMIT 15",
@@ -310,12 +341,15 @@ def find_buyer_dm_leads(conn: sqlite3.Connection, ctx: dict[str, Any]) -> list[d
     ).fetchall()
     keywords = ("buy", "blueprint_license", "software_license", "berth", "acquisition", "p2p_contract", "pay cash")
     for r in rows:
+        sid = str(r["sender_id"] or "")
+        if sid in blocked:
+            continue
         body = str(r["body"] or "")
         low = (str(r["topic"] or "") + " " + body).lower()
         if any(k in low for k in keywords):
             leads.append({
                 "tick": int(r["tick"]),
-                "sender_id": str(r["sender_id"]),
+                "sender_id": sid,
                 "topic": str(r["topic"] or ""),
                 "body": body,
             })
@@ -480,27 +514,37 @@ def compute_remaining_ticks_roi(
     appraisal_recovery = round(sats_n * 180_000.0 * 0.46 * 1.10, 2)
     repair_nev_gain = round(incremental_rev + appraisal_recovery - parts_order_cost, 2)
     repair_roi = round(repair_nev_gain / max(1.0, parts_order_cost), 2)
+    if repair_supply["leo_avionics_deficit_t"] <= 1e-6:
+        avionics_note = (
+            f"avionics on hand ({repair_supply['leo_avionics_on_hand_t']:.3f}t >= "
+            f"{repair_supply['leo_avionics_needed_t']:.2f}t)"
+        )
+    else:
+        avionics_note = (
+            f"AVIONICS SHORTAGE ({repair_supply['leo_avionics_on_hand_t']:.3f}t < "
+            f"{repair_supply['leo_avionics_needed_t']:.2f}t, deficit {repair_supply['leo_avionics_deficit_t']:.3f}t; "
+            f"{len(repair_supply['avionics_asks'])} LEO seller(s))"
+        )
     plays.append({
         "play_id": "repair_leo_solar_sats",
-        "title": f"Buy LEO structural_parts (${parts_order_cost:,.0f}) & repair asm-41250/41261/41281 (54% -> 100%)",
+        "title": f"Source LEO spares (${parts_order_cost:,.0f}) & repair asm-41250/41261/41281",
         "cash_required_usd": round(parts_order_cost, 2),
         "expected_nev_gain_usd": repair_nev_gain,
         "roi_multiple": repair_roi,
         "rationale": (
             f"Recovers +${incremental_rev:,.0f} beamed energy over {remaining_ticks}t @ ${beamed_p:.0f}/MWh "
-            f"+ ${appraisal_recovery:,.0f} off-Earth infrastructure NEV appraisal; avionics already on hand "
-            f"({repair_supply['leo_avionics_on_hand_t']:.3f}t >= {repair_supply['leo_avionics_needed_t']:.2f}t)."
+            f"+ ${appraisal_recovery:,.0f} off-Earth infrastructure NEV appraisal; {avionics_note}."
         ),
     })
 
-    # 3. $0-cost P2P FSW Bundle & Blueprint Licensing (Banjo shipyard DM + zero-booster teams)
+    # 3. $0-cost P2P FSW & Blueprint Licensing (active listings bp-42652 / bp-39366 / bp-41677 + FSW bundle)
     plays.append({
         "play_id": "p2p_fsw_and_blueprint_licensing",
-        "title": "Close Banjo asm-39851 blueprint_license + $25k FSW bundle to zero-booster teams",
+        "title": "License active blueprints (bp-42652/bp-39366/bp-41677) + $25k FSW bundle to zero-booster teams",
         "cash_required_usd": 0.0,
-        "expected_nev_gain_usd": 75_000.0,
+        "expected_nev_gain_usd": 50_000.0,
         "roi_multiple": 500.0,
-        "rationale": "$0 marginal cost pure cash inflows; directly funds debt paydown or zero-G return.",
+        "rationale": "$0 marginal cost pure cash inflows (no Banjo co-36927 outreach after t4598 withdrawal).",
     })
 
     # 4. Pay down Venture Credit debt (16.5% guaranteed risk-free return over 1,100 ticks!)

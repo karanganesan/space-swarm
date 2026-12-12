@@ -169,14 +169,15 @@ def test_dry_run_plan_is_readonly_filters_contracts_and_detects_leo_supply(db, s
     acc_ids = [c["contract_id"] for c in plan["incoming_contracts"] if c["acceptable"]]
     assert set(acc_ids) == {"p2p-ok-fsw", "p2p-ok-metals"}
 
-    # Zero-booster targets: excludes co-36918 (bst=6) and co-36931 (recently DM'd)
+    # Zero-booster targets: excludes Banjo co-36927 (withdrawn), co-36918 (bst=6), and co-36931 (recently DM'd)
     target_ids = [t["company_id"] for t in plan["zero_booster_targets"]]
-    assert target_ids == ["co-36927", "co-37003"]
+    assert target_ids == ["co-37003"]
+    assert "co-36927" not in target_ids
     for t in plan["zero_booster_targets"]:
         assert A.validate_action(t["action"]) == []
 
-    # Buyer DM lead surfaced
-    assert any(dm["sender_id"] == "co-36927" for dm in plan["buyer_dm_leads"])
+    # Banjo co-36927 DM excluded after t4598 withdrawal
+    assert not any(dm["sender_id"] == "co-36927" for dm in plan["buyer_dm_leads"])
 
     # LEO repair supply: avionics covered (0.585 >= 0.51), parts deficit covered by ord-parts-1 @ $3,000/t
     rep = plan["leo_repair_supply"]
@@ -248,3 +249,78 @@ def test_execute_enforces_approval_gate_and_blocks_unauthorized_spend(db, snapsh
     assert all(r["status"] == "queued" for r in live_ok)
     assert len(client.posts) == 2
     assert all(p[2].approver == "navasini" for p in client.posts)
+
+
+def test_avionics_deficit_rationale_and_blueprint_license_contracts(db, snapshot, catalog):
+    _seed_live_like_db(db, snapshot)
+    # Force avionics shortage (0.081 t < 0.51 t) matching live t4977 state
+    snap = db.latest_state_snapshot()
+    snap["inventories"]["leo_return"]["avionics"] = 0.081
+    snap["company"]["inventories"]["leo_return"]["avionics"] = 0.081
+    db.save_state_snapshot(4541, True, snap)
+
+    # Add incoming blueprint_license contracts for active listings bp-42652 ($3900), bp-39366 ($25k), bp-41677 ($12k)
+    db.save_p2p_contracts(
+        [
+            {
+                "id": "p2p-bp-hybrid-ok",
+                "status": "proposed",
+                "proposer_id": "co-37003",
+                "counterparty_id": "co-36917",
+                "payment": 3_900.0,
+                "deadline_tick": 4800,
+                "terms": {"kind": "blueprint_license", "blueprint_id": "bp-42652"},
+            },
+            {
+                "id": "p2p-bp-yard-ok",
+                "status": "proposed",
+                "proposer_id": "co-37003",
+                "counterparty_id": "co-36917",
+                "payment": 25_000.0,
+                "deadline_tick": 4800,
+                "terms": {"kind": "blueprint_license", "blueprint_id": "bp-39366"},
+            },
+            {
+                "id": "p2p-bp-heavy-lowball",
+                "status": "proposed",
+                "proposer_id": "co-37003",
+                "counterparty_id": "co-36917",
+                "payment": 5_000.0,  # below $12,000 floor for bp-41677
+                "deadline_tick": 4800,
+                "terms": {"kind": "blueprint_license", "blueprint_id": "bp-41677"},
+            },
+            {
+                "id": "p2p-bp-heavy-ok",
+                "status": "proposed",
+                "proposer_id": "co-37003",
+                "counterparty_id": "co-36917",
+                "payment": 12_000.0,
+                "deadline_tick": 4800,
+                "terms": {"kind": "blueprint_license", "blueprint_id": "bp-41677"},
+            },
+            {
+                "id": "p2p-bp-expired",
+                "status": "proposed",
+                "proposer_id": "co-37003",
+                "counterparty_id": "co-36917",
+                "payment": 25_000.0,
+                "deadline_tick": 4540,  # expired at tick 4541
+                "terms": {"kind": "blueprint_license", "blueprint_id": "bp-39366"},
+            },
+        ],
+        tick=4541,
+    )
+
+    plan = pdc.build_deal_closer_plan(db.path, catalog, remaining_ticks=800)
+
+    # Fix (b): avionics shortage prints '<' / 'AVIONICS SHORTAGE', NEVER '0.081t >= 0.51t'
+    repair_play = next(p for p in plan["remaining_ticks_roi"]["ranked_plays"] if p["play_id"] == "repair_leo_solar_sats")
+    assert "AVIONICS SHORTAGE" in repair_play["rationale"]
+    assert "0.081t < 0.51t" in repair_play["rationale"]
+    assert ">=" not in repair_play["rationale"]
+
+    # Fix (c): exact blueprint_license acceptance & deadline/floor enforcement
+    acc_ids = {c["contract_id"] for c in plan["incoming_contracts"] if c["acceptable"]}
+    assert {"p2p-bp-hybrid-ok", "p2p-bp-yard-ok", "p2p-bp-heavy-ok"}.issubset(acc_ids)
+    assert "p2p-bp-heavy-lowball" not in acc_ids
+    assert "p2p-bp-expired" not in acc_ids
