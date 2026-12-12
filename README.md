@@ -21,7 +21,7 @@ endpoint is used only for docs and inspection.
 | Earth launch azimuth solver (corridor, plane-change penalty, rotational assist) | `groundseg/astro/azimuth.py` | done |
 | 48-action validator (from `/v1/schema`, `deny_unknown_fields`) + builders | `groundseg/actions.py` | done |
 | Onboard VM grammar linter + sandbox | `groundseg/twin/vm.py` | done |
-| Flight software: ascent + booster landing, versioned upload/bind pipeline | `groundseg/fsw/` | programs are **drafts, unqualified** |
+| Flight software: all 5 flight phases + site autonomy, command-contract checker, versioned upload/bind pipeline | `groundseg/fsw/` | lint + decision-tested, **unqualified** |
 | Control daemon: first-orbit mission state machine, outbox, receipt reconciliation | `groundseg/daemon/` | done, **dry-run by default** |
 | Local 0.5 s RK4 flight twin | `groundseg/twin/` | **deferred** (physics primitives + vehicle model only) |
 
@@ -53,6 +53,27 @@ gs ephem-check                    # ephemeris residuals vs catalog
 
 Long-running: `scripts/run_ingest.sh`, `scripts/run_daemon.sh`, systemd units in `deploy/`, or
 `docker compose -f deploy/docker-compose.yml up -d` (ingest + daemon sharing one SQLite volume).
+
+## Flight software (`groundseg/fsw/`)
+
+Onboard programs run inside the server's deterministic Python-subset VM, so they are written to that
+grammar (no `is`, `try`, `lambda`, comprehensions, kwargs; only `import math`; telemetry read with
+`.get` defaults so a missing key can never raise). Uploads strip docstrings and are named
+`<program>-<sha256[:8]>`.
+
+| Program | Phase | What it does |
+| :-- | :-- | :-- |
+| `albion-ascent` | `ascent` | vertical rise → pitch kick → zero-AoA gravity turn with Max-Q throttling → MECO leaving 12 % S1 propellant → closed-loop S2 (re-targets the natural apex if the target altitude is out of reach) → **explicit SECO**; fairing off above 115 km |
+| `albion-booster` | `booster_landing` | retrograde coast → 3-engine entry burn (keeps q < 72 kPa) → suicide burn; drops to 1 engine only once it alone can stop → upright terminal at ≤ 1.6 m/s (ASDS corridor) |
+| `albion-lander` | `powered_descent` | braking with altitude hold → sink-rate terminal descent → touchdown at `min(1.5, ½·limit)` m/s; slope divert below 800 m; microgravity grapple below 40 m |
+| `albion-capsule` | `atmospheric_reentry` | lifting entry, bank modulation on a sink-rate reference, skip-out and g-load guards, retro burn if heavier than the chutes can land |
+| `albion-docking` | `orbital_docking` | CW-frame PD with exact Clohessy-Wiltshire cancellation: route around to the −V-bar hold point, slide in at ≤ 0.2 m/s inside the 18° cone |
+| `albion-site-guardian` | `step_site` | FDIR: SEL power-cycle, EDAC scrub, conjunction evasion, heater/radiator loops, duty-cycle power management, cryocooler + vent, drill bakeout, stack purge, dust sweep, auto-repair |
+
+`groundseg/fsw/contract.py` checks every command against the /docs/flight-vm return contract.
+`tests/test_fsw_programs.py` drives each program through decision-level scenarios with synthetic
+telemetry. That proves the branches and the contract, **not** a full flight: qualify with the local twin
+(deferred) or the HITL stands before setting `"qualified": true`.
 
 ## Safety rails
 

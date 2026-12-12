@@ -3,21 +3,57 @@
   "programs": [
     {
       "name": "albion-ascent",
-      "file": "programs/ascent_v1.py",
+      "file": "programs/ascent.py",
       "kind": "flight",
       "phase": "ascent",
       "entry": "step",
       "qualified": false,
-      "notes": "Starter Lifter Mk-I ascent to LEO with explicit SECO; S1 reserve 12% for recovery."
+      "notes": "Starter Lifter Mk-I ascent to LEO: gravity turn, Max-Q throttling, S1 reserve 12%, closed-loop S2, explicit SECO."
     },
     {
       "name": "albion-booster",
-      "file": "programs/booster_landing_v1.py",
+      "file": "programs/booster_landing.py",
       "kind": "flight",
       "phase": "booster_landing",
       "entry": "step",
       "qualified": false,
-      "notes": "Stage-1 ASDS recovery: entry burn + suicide burn."
+      "notes": "Stage-1 ASDS recovery: entry burn under 72 kPa + suicide burn, single-engine terminal."
+    },
+    {
+      "name": "albion-lander",
+      "file": "programs/powered_descent.py",
+      "kind": "flight",
+      "phase": "powered_descent",
+      "entry": "step",
+      "qualified": false,
+      "notes": "Orbit-to-surface descent: braking with altitude hold, sink-rate terminal descent, slope divert, microgravity grapple."
+    },
+    {
+      "name": "albion-capsule",
+      "file": "programs/atmospheric_reentry.py",
+      "kind": "flight",
+      "phase": "atmospheric_reentry",
+      "entry": "step",
+      "qualified": false,
+      "notes": "Lifting entry with bank modulation, skip-out and g-load guards, retro burn when chutes are insufficient."
+    },
+    {
+      "name": "albion-docking",
+      "file": "programs/orbital_docking.py",
+      "kind": "flight",
+      "phase": "orbital_docking",
+      "entry": "step",
+      "qualified": false,
+      "notes": "CW-frame waypoint PD: reposition to -V-bar hold point, V-bar approach to capture cone."
+    },
+    {
+      "name": "albion-site-guardian",
+      "file": "programs/site_guardian.py",
+      "kind": "site",
+      "phase": null,
+      "entry": "step_site",
+      "qualified": false,
+      "notes": "Generic off-Earth FDIR: SEL/SEU, conjunction evade, thermal, power duty, cryo ZBO/vent, drill/stack/dust wear, auto-repair."
     }
   ]
 }

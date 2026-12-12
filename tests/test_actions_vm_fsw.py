@@ -75,14 +75,20 @@ def _ascent_telem(**kw):
 
 
 def test_manifest_programs_lint_and_produce_valid_commands():
-    for p in registry.load_manifest():
+    from groundseg.fsw.contract import check_command
+    progs = registry.load_manifest()
+    assert {p.phase or p.kind for p in progs} >= {"ascent", "booster_landing", "powered_descent",
+                                                   "atmospheric_reentry", "orbital_docking", "site"}
+    for p in progs:
         rep = p.lint()
         assert rep.ok, (p.name, rep.errors)
+        assert rep.size_bytes <= 24_576
         assert A.validate_action(p.upload_action()) == []
         assert A.validate_action(p.bind_action("asm_starter_lifter_1")) == []
         prog = VmProgram(p.source, p.entry)
-        cmd = prog(_ascent_telem(), {})
-        assert 0.0 <= cmd["throttle"] <= 1.0 and -180 <= cmd["pitch_deg"] <= 180
+        for telem in (_ascent_telem(), {}):  # also an empty dict: no key may be required
+            cmd = prog(telem, {})
+            assert check_command(p.phase or "site", cmd, 9) == [], (p.name, cmd)
         assert '"""' not in p.source  # docstrings stripped before upload
 
 
