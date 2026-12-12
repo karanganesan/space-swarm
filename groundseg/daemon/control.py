@@ -175,6 +175,57 @@ def _call_post_actions(
         return client.post_actions(batch, key)
 
 
+def _repair_exclusions(db: GroundDB, w: WorldView) -> tuple[set[str], set[str]]:
+    """Reconcile lost assets and robot rejections within the active stream epoch.
+
+    A state snapshot can predate the destruction of an entire yard. A new
+    materials fill cannot restore robotic capability. Require an observation of
+    a working robot after the server rejected the repair.
+    """
+    if w.stream_epoch is None or w.tick is None:
+        return set(), set()
+    lost, failures = set(), {}
+    for tick, text in db.conn.execute(
+        "SELECT tick,summary FROM action_receipts WHERE stream_epoch=? AND ok=0 AND tick<=? AND "
+        "(summary LIKE 'unknown assembly %' OR summary LIKE 'off-Earth repair at %co-located robotic capability%')",
+        (w.stream_epoch, w.tick),
+    ):
+        missing = re.fullmatch(r"unknown assembly '([\w-]+)'", text)
+        if missing:
+            lost.add(missing[1])
+        robot = re.match(r"off-Earth repair at '([^']+)' requires co-located robotic capability", text)
+        if robot:
+            failures[robot[1]] = max(tick, failures.get(robot[1], -1))
+    for (message,) in db.conn.execute(
+        "SELECT message FROM events WHERE stream_epoch=? AND tick<=? AND message LIKE '%KESSLER%shattered%'",
+        (w.stream_epoch, w.tick),
+    ):
+        hit = re.search(r"\(([\w-]+)\) shattered\b", message)
+        if hit:
+            lost.add(hit[1])
+    pulse = db.latest_pulse() if db.cursor()[0] == w.stream_epoch else None
+    if (pulse and pulse.get("tick") == w.pulse_tick and w.pulse_tick is not None
+            and w.pulse_tick <= w.tick and isinstance(pulse.get("assemblies"), list)
+            and (w.snapshot_tick is None or w.pulse_tick >= w.snapshot_tick)):
+        observed = {a.get("assembly_id") for a in pulse["assemblies"] if isinstance(a, dict)}
+        # Do not send control actions to old snapshot entries absent from
+        # the current heartbeat. Keep the underlying world model intact.
+        if observed and None not in observed:
+            lost.update(set(w.assemblies) - observed)
+    blocked = set(failures)
+    for aid, asm in w.assemblies.items():
+        node = asm.node_id
+        if (node not in blocked or aid in lost or asm.in_transit or asm.health is None
+                or not .05 < asm.health <= 1 or asm.has_fault or asm.active_fault
+                or w.snapshot_tick is None or not failures[node] < w.snapshot_tick <= w.tick):
+            continue
+        bp = w.blueprints.get(asm.blueprint_id) or {}
+        modules = set(bp.get("modules") or ())
+        if bp.get("frame") == "frame_mobile" or modules.intersection(("fabricator", "shipyard_core")):
+            blocked.discard(node)
+    return lost, blocked
+
+
 # --------------------------------------------------------------------------- dispatcher
 class Dispatcher:
     def __init__(
@@ -264,6 +315,20 @@ class Dispatcher:
             if self.live:
                 self.db.outbox_put(key, tick, intent, batch, "rejected", None, {"local_hold": reason})
             return key, "rejected"
+
+        if self.live and any(a.get("kind") == "repair_assembly" for a in batch):
+            current = build_world(self.db)
+            lost, unavailable = _repair_exclusions(self.db, current)
+            for action in batch:
+                if action.get("kind") != "repair_assembly":
+                    continue
+                aid = action["assembly_id"]
+                asm = current.assemblies.get(aid)
+                if aid in lost or (asm and asm.node_id in unavailable):
+                    reason = f"{aid}: asset missing or robotic repair unavailable"
+                    log.warning("HOLD %s: %s", intent, reason)
+                    self.db.outbox_put(key, tick, intent, batch, "rejected", None, {"local_hold": reason})
+                    return key, "rejected"
 
         need_l = surface_launches if surface_launches is not None else count_surface_launches(batch)
         ok_budget, reason = self.can_submit(batch, tick, surface_launches=need_l)
@@ -760,7 +825,8 @@ class FaultResponder:
         site_prog = None
         site_pid = None
         confirmed_binds: set[str] = set()
-        blocked_repairs = self._repair_shortages(w)
+        lost, robot_shortage = _repair_exclusions(self.db, w)
+        blocked_repairs = self._repair_shortages(w) | robot_shortage
 
         try:
             site_prog = registry.get(self.site_autonomy_program)
@@ -780,7 +846,7 @@ class FaultResponder:
 
         for aid in sorted(w.assemblies):
             asm = w.assemblies[aid]
-            if asm.in_transit:
+            if asm.in_transit or aid in lost:
                 continue
             # Stream pulses never echo `policy`, so overlay what this responder
             # already sent; otherwise an accepted set_policy repeats every 2 ticks

@@ -132,3 +132,68 @@ def test_one_repair_per_node_revenue_before_spent_stages(db):
     w.assemblies["compute"].health = .04
     w.assemblies["compute"].has_fault = True
     assert repairs(db, w) == {"solar", "two", "pad"}
+
+def robot_failure(db):
+    db.record_epoch_reset(9, None, 0, 3700, "test")
+    db.ingest_packets(9, [{"kind": "action_receipt", "seq": 1, "tick": 3808, "data": {
+        "ok": False, "summary": "off-Earth repair at 'leo_return' requires co-located robotic capability "
+        "(Fabricator, ShipyardCore, or FrameMobile rover)"}}], "ws")
+
+
+def test_lost_yard_requires_an_observed_replacement_not_a_fill(db):
+    robot_failure(db)
+    w = world()
+    w.inventories["leo_return"].update(avionics=50, structural_parts=50)
+    assert repairs(db, w) == {"two", "pad"}
+    assert "one" in repairs(db, replace(w, stream_epoch=10))
+    w.assemblies["yard"] = yard = AssemblyView("yard", node_id="leo_return", blueprint_id="y", health=1,
+                                               site_autonomy_program_id="edge-ok")
+    w.blueprints["y"] = {"modules": ["shipyard_core"]}
+    assert "one" not in repairs(db, w)
+    w.snapshot_tick = 3809
+    assert "one" in repairs(db, w)
+    yard.health = 0.05
+    assert "one" not in repairs(db, w)
+    yard.health = 1
+    w.blueprints["y"] = {"frame": "frame_mobile"}
+    assert "one" in repairs(db, w)
+    yard.in_transit = True
+    assert "one" not in repairs(db, w)
+
+
+def test_missing_assemblies_survive_restart_as_exclusions(db):
+    w = world()
+    db.record_epoch_reset(9, None, 0, 3700, "test")
+    db.ingest_packets(9, [
+        {"kind": "event", "seq": 1, "tick": 3807, "data": {
+            "message": "KESSLER ORBITAL COLLISION at leo_return: uncontrolled sat (one) shattered at 10 km/s"}},
+        {"kind": "action_receipt", "seq": 2, "tick": 3808, "data": {
+            "ok": False, "summary": "unknown assembly 'two'"}},
+    ], "ws")
+    w.assemblies["one"].bus_temp_k = 410
+    w.assemblies["two"].has_fault = True
+    findings = FaultResponder(db, Dispatcher(db, None, live=False)).diagnose(w)
+    assert {f["assembly_id"] for f in findings} == {"pad"}
+    assert repairs(db, replace(w, tick=3806)) == {"one", "two", "pad"}
+
+
+def test_inventory_snapshot_cannot_resurrect_a_disappeared_robot(db):
+    robot_failure(db)
+    w = world()
+    w.snapshot_tick = 3809
+    w.assemblies["yard"] = AssemblyView("yard", node_id="leo_return", blueprint_id="y", health=1)
+    w.blueprints["y"] = {"modules": ["fabricator"]}
+    db.ingest_packets(9, [{"kind": "telemetry_pulse", "tick": 3810, "seq": 2, "data": {
+        "tick": 3810, "assemblies": [{"assembly_id": aid} for aid in ("one", "two", "pad")]}}], "ws")
+    assert repairs(db, w) == {"two", "pad"}
+
+
+def test_dispatcher_rejects_whole_failed_robot_batch_before_approval(db):
+    robot_failure(db)
+    db.ingest_packets(9, [{"kind": "telemetry_pulse", "tick": 3810, "seq": 2, "data": {
+        "tick": 3810, "assemblies": [{"assembly_id": "one", "node_id": "leo_return", "health": 0.13}]}}],
+        "ws")
+    dx = Dispatcher(db, None, live=True)
+    key, status = dx.submit("test", [{"kind": "repair_assembly", "assembly_id": "one"}], 3810, "blocked")
+    assert status == "rejected" and "local_hold" in db.outbox_get(key)["response"]
+    assert not db.conn.execute("SELECT id FROM approval_requests").fetchone()
