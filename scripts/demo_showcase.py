@@ -329,6 +329,7 @@ def _query_live_db(db_path: Path) -> dict[str, Any]:
             "completed_count": 0,
             "settled_value_usd": 0.0,
             "featured_deal": None,
+            "completed_deals": [],
             "order_fills_count": 0,
             "order_fills_volume_usd": 0.0,
             "order_fills": [],
@@ -341,17 +342,21 @@ def _query_live_db(db_path: Path) -> dict[str, Any]:
                     p2p_info["completed_count"] += 1
                     pay = float(cd.get("payment") or 0.0)
                     p2p_info["settled_value_usd"] += pay
+                    terms = cd.get("terms") or {}
+                    deal_rec = {
+                        "id": cr["id"],
+                        "status": cr["status"],
+                        "payment_usd": round(pay, 2),
+                        "kind": terms.get("kind"),
+                        "commodity": terms.get("commodity"),
+                        "quantity_t": terms.get("quantity"),
+                        "program_id": terms.get("program_id"),
+                        "node_id": terms.get("node_id"),
+                        "proposer_id": cd.get("proposer_id"),
+                    }
+                    p2p_info["completed_deals"].append(deal_rec)
                     if cr["id"] == "p2p-40807" or p2p_info["featured_deal"] is None:
-                        terms = cd.get("terms") or {}
-                        p2p_info["featured_deal"] = {
-                            "id": cr["id"],
-                            "status": cr["status"],
-                            "payment_usd": round(pay, 2),
-                            "commodity": terms.get("commodity"),
-                            "quantity_t": terms.get("quantity"),
-                            "node_id": terms.get("node_id"),
-                            "proposer_id": cd.get("proposer_id"),
-                        }
+                        p2p_info["featured_deal"] = deal_rec
             p2p_info["settled_value_usd"] = round(p2p_info["settled_value_usd"], 2)
 
         if _table_exists(conn, "order_fills"):
@@ -547,12 +552,17 @@ def format_showcase(report: dict[str, Any], *, use_color: bool = True) -> str:
         else:
             lines.append(f"  Vacuum Shipyard    : deployed={st['vacuum_shipyard_deployed']}")
 
-        deal = cm.get("featured_deal")
-        if deal:
+        deals = cm.get("completed_deals") or ([] if not cm.get("featured_deal") else [cm["featured_deal"]])
+        if deals:
             lines.append(
-                f"  Settled P2P Deal   : {G}{B}{deal['id']}{R} — +${deal['payment_usd']:,.2f} "
-                f"({deal['quantity_t']} t {deal['commodity']} @ {deal['node_id']}, proposer {deal['proposer_id']})"
+                f"  Settled P2P Deals  : {G}{B}{cm['completed_count']} closed — +${cm['settled_value_usd']:,.2f}{R} cumulative cash"
             )
+            for d_item in deals[:5]:
+                if d_item.get("program_id"):
+                    desc = f"{d_item.get('kind', 'license')} {d_item['program_id']}, buyer {d_item['proposer_id']}"
+                else:
+                    desc = f"{d_item.get('quantity_t')} t {d_item.get('commodity')} @ {d_item.get('node_id')}, proposer {d_item['proposer_id']}"
+                lines.append(f"    - {d_item['id']}: +${d_item['payment_usd']:,.2f} ({desc})")
         lines.append(
             f"  Order Fills / Exec : {cm['order_fills_count']} fills (${cm['order_fills_volume_usd']:,.2f}) | "
             f"{rc['ok_receipts']}/{rc['total_receipts']} confirmed server action_receipts"
