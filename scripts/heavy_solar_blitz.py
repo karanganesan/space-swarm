@@ -3,6 +3,10 @@
 
 Use heavy_flight_check.py for the independent, offline twin comparison.
 A failed batch can execute partially, so never switch sites or retry on timeout.
+Every wave must also pass `wave_gate`: no Kessler collision at the destination
+within `KESSLER_LOOKBACK_TICKS`, cash above `--cash-floor`, and beamed_energy at or
+above `--min-beamed-price`. If the first wave fails, nothing at all is sent.
+Waves are spaced `--pause-ticks` apart so the spaceport LOX AMM can mean-revert.
 Strictly routes every live action through `Dispatcher` + `ApprovalGate`.
 Default mode is read-only dry-run JSON preview. Pass `--live --i-understand-live`
 to execute with an active Navasini/Karan grant.
@@ -30,6 +34,15 @@ GUARDIAN_ID = "edge-41664"  # t4131 receipt, version e8ed7a35
 HEAVY_BP_NAME = "albion-heavy-mk1"
 LITE_SAT_BP_NAME = "albion-sbs-lite-1tx"
 DEFAULT_CASH_FLOOR_USD = 500_000.0
+# Stop launching PowerSats once beamed energy clears below this ($/MWh).
+DEFAULT_MIN_BEAMED_PRICE_USD = 135.0
+# Ticks to wait between waves so the spaceport's LOX AMM price can mean-revert.
+DEFAULT_PAUSE_TICKS = 35
+# Refuse a destination that had a Kessler collision within this many ticks
+# (t4265-4293: every uncontrolled Albion asset at sso_polar was shattered).
+KESSLER_LOOKBACK_TICKS = 500
+PEERING_RELAY_FEE = 250.0
+PEERING_PAD_FEE = 5000.0
 
 # Exact VehicleModel.from_blueprint(heavy_bp).propellant_order(1.0)
 HEAVY_PROP_LOX = 695.54
@@ -90,6 +103,88 @@ ROUTES: dict[str, dict[str, Any]] = {
 }
 
 
+def sector_price(macro: dict | None, sector: str) -> float | None:
+    """`clearing_price_usd` of one macro sector from `GET /v1/market/macro`."""
+    m = macro or {}
+    sectors = (m.get("macro_economy") or {}).get("sectors") or m.get("sectors") or {}
+    if isinstance(sectors, list):
+        sectors = {str(s.get("sector_id")): s for s in sectors if isinstance(s, dict)}
+    price = (sectors.get(sector) or {}).get("clearing_price_usd")
+    return float(price) if price is not None else None
+
+
+def kessler_hits(messages: list[tuple[int, str]], dest: str, since_tick: int) -> list[str]:
+    """Kessler collision messages at `dest` on or after `since_tick`."""
+    tag = f"at {dest}:"
+    return [f"t{t} {m}" for t, m in messages
+            if t >= since_tick and "KESSLER" in m.upper() and tag in m]
+
+
+def db_event_messages(db: Any, since_tick: int) -> list[tuple[int, str]]:
+    rows = db.conn.execute(
+        "SELECT tick, message FROM events WHERE tick >= ? ORDER BY tick", (int(since_tick),)
+    ).fetchall()
+    return [(int(t or 0), str(m or "")) for t, m in rows]
+
+
+def live_event_messages(client: Any) -> list[tuple[int, str]]:
+    """The server's free 16-tick event catch-up feed as (tick, message) pairs."""
+    feed = client.events() or {}
+    out: list[tuple[int, str]] = []
+    for e in feed.get("events") or []:
+        if isinstance(e, dict):
+            out.append((int(e.get("tick") or 0), str(e.get("message") or e.get("summary") or "")))
+    return out
+
+
+def wave_gate(
+    *,
+    cash: float | None,
+    est_wave_usd: float,
+    cash_floor: float,
+    beamed_price: float | None,
+    min_beamed_price: float,
+    kessler: list[str],
+) -> str | None:
+    """Reason a PowerSat wave must not start, or None when every gate passes."""
+    if kessler:
+        return f"Kessler debris at destination ({len(kessler)} collisions, latest: {kessler[-1][:120]})"
+    if cash is None:
+        return "cash unknown (no fresh telemetry)"
+    if cash - est_wave_usd < cash_floor:
+        return f"cash ${cash:,.0f} - wave ${est_wave_usd:,.0f} would break the ${cash_floor:,.0f} floor"
+    if beamed_price is None:
+        return "beamed_energy clearing price unknown"
+    if beamed_price < min_beamed_price:
+        return f"beamed_energy clears ${beamed_price:,.2f}/MWh < ${min_beamed_price:,.2f}/MWh stop price"
+    return None
+
+
+def peering_already_set(w: Any, db: Any) -> bool:
+    relay, pad = getattr(w, "max_auto_relay_fee", None), getattr(w, "max_auto_pad_fee", None)
+    if relay is not None and pad is not None:
+        return abs(float(relay) - PEERING_RELAY_FEE) <= 1.0 and abs(float(pad) - PEERING_PAD_FEE) <= 1.0
+    row = db.conn.execute(
+        "SELECT 1 FROM action_receipts WHERE ok = 1 AND lower(summary) LIKE '%peering%' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+def wait_ticks(client: Any, n_ticks: int, label: str) -> None:
+    """Block until the server tick advances `n_ticks` (bounded at 3x the nominal wall time)."""
+    if n_ticks <= 0:
+        return
+    health = client.health() or {}
+    start = int(health.get("tick") or 0)
+    tick_s = float(health.get("tick_ms") or 2500) / 1000.0
+    deadline = time.time() + n_ticks * tick_s * 3.0
+    print(f"[{label}] pausing {n_ticks} ticks from t{start} so spaceport LOX can mean-revert", flush=True)
+    while time.time() < deadline:
+        time.sleep(min(10.0, tick_s * 2))
+        if int((client.health() or {}).get("tick") or 0) - start >= n_ticks:
+            return
+
+
 def _max_seq(db: Any) -> int:
     row = db.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM action_receipts").fetchone()
     return int(row[0] or 0) if row else 0
@@ -145,6 +240,73 @@ def _wait_arrival(db: Any, assembly_id: str, dest_node: str, timeout_s: float = 
     return False
 
 
+def _preflight_preview(args: Any, route_cfg: dict[str, Any]) -> dict[str, Any]:
+    """$0 reads (whoami, leaderboard, macro, 16-tick events, local DB events) for the dry run."""
+    try:
+        from groundseg.client import SpaceRaceClient
+        from groundseg.config import load_config
+        from groundseg.db import GroundDB
+
+        cfg = load_config()
+        client = SpaceRaceClient(cfg)
+        who = client.whoami() or {}
+        tick = int((client.health() or {}).get("tick") or 0)
+        debt = None
+        for row in (client.leaderboard() or {}).get("leaderboard") or []:
+            score = row.get("score") or {}
+            if score.get("company_id") == who.get("company_id"):
+                debt = score.get("credit_debt")
+        macro = client.market_macro()
+        price = sector_price(macro, "beamed_energy")
+        since = tick - KESSLER_LOOKBACK_TICKS
+        messages = live_event_messages(client)
+        if Path(cfg.db_path).exists():
+            with closing(GroundDB(cfg.db_path)) as db:
+                messages += db_event_messages(db, since)
+        hits = kessler_hits(messages, route_cfg["dest"], since)
+        cash = who.get("cash_usd")
+        reason = wave_gate(cash=cash, est_wave_usd=route_cfg["est_wave_usd"], cash_floor=args.cash_floor,
+                           beamed_price=price, min_beamed_price=args.min_beamed_price, kessler=hits)
+        return {
+            "tick": tick,
+            "cash_usd": cash,
+            "credit_debt_usd": debt,
+            "net_economic_value_usd": who.get("net_economic_value"),
+            "beamed_energy_usd_per_mwh": price,
+            "orbital_compute_usd_per_pflop_tick": sector_price(macro, "orbital_compute"),
+            "kessler_collisions_at_dest": hits,
+            "first_wave_gate": reason or "pass",
+            "would_launch_first_wave": reason is None,
+        }
+    except Exception as exc:  # preview must never fail the dry run
+        return {"error": f"live preflight unavailable: {exc}"}
+
+
+def _low_price_action(args: Any, dx: Any, w: Any, macro: dict | None) -> None:
+    """Beamed energy is below the stop price: report, and optionally queue an approval-gated repay."""
+    compute = sector_price(macro, "orbital_compute")
+    print(f"[low-price] orbital_compute clears ${compute or 0:,.2f}/PFLOP-tick; check its saturation "
+          "before moving cash into compute sats", flush=True)
+    debt = float(w.credit_debt or 0.0)
+    surplus = max(0.0, float(w.cash or 0.0) - args.cash_floor)
+    amount = round(min(debt, surplus), 2)
+    if amount < 10_000.0:
+        print(f"[low-price] no surplus to repay (cash above floor ${surplus:,.0f}, debt ${debt:,.0f})", flush=True)
+        return
+    if not args.repay_surplus:
+        print(f"[low-price] suggest repay_credit ${amount:,.0f} (rerun with --repay-surplus to queue it)", flush=True)
+        return
+    _, st = dx.submit(
+        f"heavy_blitz:repay_surplus_t{int(w.tick or 0)}",
+        [A.repay_credit(amount)],
+        w.tick,
+        f"repay ${amount:,.0f} of credit (beamed energy below stop price)",
+        0,
+        estimated_usd=amount,
+    )
+    print(f"[low-price] repay_credit ${amount:,.0f}: {st}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Approval-gated Heavy-Lift Beamed-Solar Constellation launcher")
     parser.add_argument("--live", action="store_true", help="Submit live via Dispatcher + ApprovalGate")
@@ -154,6 +316,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--route", choices=("sso_vandenberg", "sso_saxavord", "leo_jiuquan"), default="sso_vandenberg")
     parser.add_argument("--draw-credit", type=float, default=0.0, help="Venture credit to draw first ($0 to skip)")
     parser.add_argument("--cash-floor", type=float, default=DEFAULT_CASH_FLOOR_USD, help="Minimum liquid cash floor ($)")
+    parser.add_argument("--min-beamed-price", type=float, default=DEFAULT_MIN_BEAMED_PRICE_USD,
+                        help="Stop launching PowerSats once beamed_energy clears below this $/MWh")
+    parser.add_argument("--pause-ticks", type=int, default=DEFAULT_PAUSE_TICKS,
+                        help="Ticks to wait between waves for the LOX AMM to mean-revert")
+    parser.add_argument("--repay-surplus", action="store_true",
+                        help="When beamed_energy is below the stop price, queue repay_credit of cash above the floor")
+    parser.add_argument("--preflight", action="store_true",
+                        help="Dry run: also read live cash, prices and destination debris ($0 reads)")
     args = parser.parse_args(argv)
 
     if args.live and not args.i_understand_live:
@@ -165,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("invalid draw")
     if not math.isfinite(args.cash_floor) or args.cash_floor < DEFAULT_CASH_FLOOR_USD:
         parser.error("invalid or below minimum reserve")
+    if not math.isfinite(args.min_beamed_price) or args.min_beamed_price < 0 or not 0 <= args.pause_ticks <= 200:
+        parser.error("invalid stop price or pause")
     route_cfg = ROUTES[args.route]
     if not args.live:
         print(json.dumps({
@@ -180,6 +352,9 @@ def main(argv: list[str] | None = None) -> int:
             "total_sats": args.waves * route_cfg["sats_per_launch"],
             "draw_credit_usd": args.draw_credit,
             "cash_floor_usd": args.cash_floor,
+            "min_beamed_price_usd": args.min_beamed_price,
+            "pause_ticks": args.pause_ticks,
+            **({"preflight": _preflight_preview(args, route_cfg)} if args.preflight else {}),
         }, indent=2))
         return 0
 
@@ -191,8 +366,19 @@ def main(argv: list[str] | None = None) -> int:
     from groundseg.fsw import registry
 
     cfg = load_config()
+    client = SpaceRaceClient(cfg)
+
+    def gate_for(db: Any, w: Any, rc: dict[str, Any]) -> tuple[str | None, float | None, dict]:
+        macro = client.market_macro()
+        price = sector_price(macro, "beamed_energy")
+        since = int(w.tick or 0) - KESSLER_LOOKBACK_TICKS
+        hits = kessler_hits(db_event_messages(db, since) + live_event_messages(client), rc["dest"], since)
+        reason = wave_gate(cash=w.cash, est_wave_usd=rc["est_wave_usd"], cash_floor=args.cash_floor,
+                           beamed_price=price, min_beamed_price=args.min_beamed_price, kessler=hits)
+        return reason, price, macro
+
     with closing(GroundDB(cfg.db_path)) as db:
-        dx = Dispatcher(db, SpaceRaceClient(cfg), live=True)
+        dx = Dispatcher(db, client, live=True)
         pa = registry.get("albion-ascent")
         pb = registry.get("albion-booster")
         pg = registry.get("albion-site-guardian")
@@ -212,6 +398,13 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 print(f"HOLD: wave {wn} already started, reconcile existing hardware")
                 return 1
+        # If the first wave cannot fly, send nothing (no guardian upload/rebind, peering or credit).
+        reason0, price0, macro0 = gate_for(db, w, route_cfg)
+        if reason0:
+            print(f"HOLD: not starting wave {args.start_wave}: {reason0}", flush=True)
+            if price0 is not None and price0 < args.min_beamed_price:
+                _low_price_action(args, dx, w, macro0)
+            return 2
         registry.record(db, pg)
         guardian_id = _latest_created(db, pg.version_name, "edge-")
         if not guardian_id:
@@ -248,7 +441,9 @@ def main(argv: list[str] | None = None) -> int:
         # 1. Setup: draw credit (optional), design albion-heavy-mk1, register albion-sbs-lite-1tx
         heavy_bp_id = _latest_created(db, HEAVY_BP_NAME, "bp-")
         lite_bp_id = _latest_created(db, LITE_SAT_BP_NAME, "bp-")
-        setup_batch: list[dict[str, Any]] = [A.set_peering_policy(250.0, 5000.0)]
+        setup_batch: list[dict[str, Any]] = []
+        if not peering_already_set(w, db):
+            setup_batch.append(A.set_peering_policy(PEERING_RELAY_FEE, PEERING_PAD_FEE))
         est_setup_usd = 0.0
         debt = w.credit_debt
         if args.draw_credit > 0.0 and debt < 100_000.0:
@@ -308,10 +503,18 @@ def main(argv: list[str] | None = None) -> int:
             az = rc["azimuth_deg"]
             n_sats = rc["sats_per_launch"]
 
+            if k > 0:
+                wait_ticks(client, args.pause_ticks, f"heavy {wnum}")
             w = build_world(db)
             cash = float(w.cash or 0.0)
             if w.stale or not math.isfinite(cash) or cash - rc["est_wave_usd"] < args.cash_floor:
                 print(f"[heavy {wnum}] stopping: cash ${cash:,.0f} near floor ${args.cash_floor:,.0f}", flush=True)
+                return 1
+            reason, price, macro = gate_for(db, w, rc)
+            if reason:
+                print(f"[heavy {wnum}] stopping: {reason}", flush=True)
+                if price is not None and price < args.min_beamed_price:
+                    _low_price_action(args, dx, w, macro)
                 return 1
 
             lif_label = f"albion-heavy-{active_route_name[:3]}-{wnum}"
