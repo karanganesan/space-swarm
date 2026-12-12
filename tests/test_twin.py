@@ -32,6 +32,21 @@ def test_starter_lifter_reaches_orbit_with_explicit_seco_and_recovers_booster():
     assert r.booster is not None and r.booster.ok and r.booster.touchdown_ms <= 3.5
 
 
+def test_fairing_only_release_removes_dry_mass_exactly_once():
+    vehicle = starter_vehicle()
+    masses = []
+
+    def coast(telem, mem):
+        masses.append(telem["mass_t"])
+        return {"pitch_deg": 90.0, "throttle": 0.0, "fairing_jettison": True}
+
+    cfg = replace(home_config(), t_max_s=1.5)
+    FlightTwin(vehicle, cfg).run_ascent(coast)
+    assert len(masses) == 3
+    assert masses[0] - masses[1] == pytest.approx(vehicle.fairing["mass_t"], abs=1e-12)
+    assert masses[2] == masses[1]
+
+
 def test_no_explicit_seco_means_no_orbit():
     src = "def step(telem, mem):\n    return {'throttle': 1.0, 'pitch_deg': 60.0 if telem['alt_m'] > 1000 else 90.0}\n"
     twin = FlightTwin(starter_vehicle(), replace(home_config(), t_max_s=900.0))
