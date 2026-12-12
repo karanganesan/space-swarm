@@ -78,7 +78,7 @@ def step(telem, mem):
                     thr = 0.0
                 else:
                     thr = clamp(thr, 0.32, 1.0)
-                if alt <= 0.5:
+                if alt <= 0.3 and vr > -0.3:
                     thr = 0.0
                 cmd["throttle"] = thr
                 cmd["active_engines"] = eng

@@ -1,0 +1,55 @@
+{
+  "basis": "local RK4 twin Monte Carlo (/docs/physics); not the server's HITL stand",
+  "vehicle": "bp_starter_lifter_mk1",
+  "spaceport": "earth_jiuquan",
+  "destination": "leo_return",
+  "passed": true,
+  "programs": {
+    "albion-ascent": "9ed0a16722603d6e519b6ae5de3ce9eaa576d7ac3c8dd02bb016ab8725b9ee73",
+    "albion-booster": "ece7bb3c7d90bc7f9e7343474fa820d1377feb293b8523563d9d31cde7deade3"
+  },
+  "scenarios": {
+    "nominal-wind": {
+      "runs": 25,
+      "orbit_success": 25,
+      "orbit_rate": 1.0,
+      "failures": [],
+      "peri_km_min": 182.59938158349786,
+      "apo_km_max": 234.72566558158957,
+      "peak_q_max": 34547.6859278335,
+      "peak_g_max": 4.006501124866273,
+      "s2_prop_left_t_min": 18.856256772049143,
+      "booster_landed": 25,
+      "booster_attempts": 25,
+      "booster_failures": []
+    },
+    "full-cargo": {
+      "runs": 25,
+      "orbit_success": 25,
+      "orbit_rate": 1.0,
+      "failures": [],
+      "peri_km_min": 186.60866101592035,
+      "apo_km_max": 237.96836917341966,
+      "peak_q_max": 33910.182284993,
+      "peak_g_max": 3.7586283263618654,
+      "s2_prop_left_t_min": 6.105610596962269,
+      "booster_landed": 25,
+      "booster_attempts": 25,
+      "booster_failures": []
+    },
+    "strong-wind-cargo": {
+      "runs": 25,
+      "orbit_success": 25,
+      "orbit_rate": 1.0,
+      "failures": [],
+      "peri_km_min": 187.0509560942063,
+      "apo_km_max": 240.7292662640633,
+      "peak_q_max": 35706.99756763601,
+      "peak_g_max": 3.7586063906798572,
+      "s2_prop_left_t_min": 6.088547942613678,
+      "booster_landed": 25,
+      "booster_attempts": 25,
+      "booster_failures": []
+    }
+  }
+}

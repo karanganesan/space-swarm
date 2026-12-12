@@ -6,8 +6,9 @@ Modes
   rise      vertical until v_air > KICK_SPEED (and clear of the pad)
   kick      fixed pitch-over to 90 - KICK_DEG; leaves when the air-relative flight path follows
             (or after KICK_TIMEOUT seconds)
-  gravity   zero-AoA gravity turn: pitch = air-relative flight path angle; throttle backs off above
-            Q_SOFT * max_q_limit so Max-Q and q*sin(aoa) stay inside the RUD envelope
+  gravity   lofted gravity turn: pitch = max(air-relative flight path angle, altitude floor
+            90 * (1 - sqrt(alt / FLOOR_ALT))), with angle of attack capped so q*sin(aoa) <= AOA_Q_FRAC *
+            max_q_limit; throttle backs off above Q_SOFT * max_q_limit (Max-Q RUD envelope)
   coast_sep MECO with S1_RESERVE of Stage-1 propellant left for booster recovery, stage_sep, 3 s coast
   closed    Stage-2 closed-loop guidance: two-point linear-acceleration law that nulls radial velocity
             at the target altitude when the horizontal deficit to circular speed is burned off; if that
@@ -23,6 +24,8 @@ KICK_SPEED = 60.0
 KICK_DEG = 5.0
 KICK_TIME = 8.0
 KICK_TIMEOUT = 30.0
+FLOOR_ALT = 80000.0
+AOA_Q_FRAC = 0.18
 Q_SOFT = 0.78
 S1_RESERVE = 0.12
 FAIRING_ALT = 115000.0
@@ -61,6 +64,18 @@ def air_fpa_deg(telem):
     if num(telem, "v_air_ms", 0.0) < 15.0:
         return 90.0
     return degrees(atan2(num(telem, "v_radial_ms", 0.0), num(telem, "v_rel_tangential_ms", 0.0)))
+
+
+def lofted_pitch(telem, alt):
+    fpa = air_fpa_deg(telem)
+    floor = 90.0 * (1.0 - sqrt(clamp(alt / FLOOR_ALT, 0.0, 1.0)))
+    p = max(fpa, floor)
+    q = num(telem, "dyn_pressure_pa", 0.0)
+    if q > 1000.0:
+        lim = num(telem, "max_q_limit_pa", 52000.0)
+        amax = degrees(asin(clamp(AOA_Q_FRAC * lim / q, 0.0, 1.0)))
+        p = clamp(p, fpa - amax, fpa + amax)
+    return p
 
 
 def q_throttle(telem):
@@ -127,7 +142,7 @@ def step(telem, mem):
         if (dt_kick > KICK_TIME and air_fpa_deg(telem) < 90.0 - KICK_DEG + 0.5) or dt_kick > KICK_TIMEOUT:
             mem["mode"] = "gravity"
     elif mode == "gravity":
-        cmd["pitch_deg"] = clamp(air_fpa_deg(telem), 2.0, 90.0 - KICK_DEG)
+        cmd["pitch_deg"] = clamp(lofted_pitch(telem, alt), 2.0, 90.0 - KICK_DEG)
         cmd["throttle"] = q_throttle(telem)
         if stage == 0 and fuel <= S1_RESERVE * mem["s1_cap"]:
             mem["mode"] = "coast_sep"

@@ -14,6 +14,9 @@
   gs rfps                        open sealed-bid RFPs from SQLite
   gs nev                         NEV & revenue trend report from SQLite
   gs mcp                         run the local $0 stdio JSON-RPC 2.0 MCP server
+  gs qualify twin [--runs 25]   $0 Monte Carlo qualification of ascent + booster in the local twin
+  gs fly [--wind 19.4] [--payload 0]   one $0 launch in the local flight simulator
+  gs rehearse [--weather scrub,clear]  $0 end-to-end first-orbit rehearsal (pretend server)
   gs resync --yes                one compact cold-recovery snapshot (DSN-metered: 2 free / 16 ticks)
   gs ephem-check                 ephemeris residuals vs catalog state vectors
   gs catalog-refresh             re-download /v1/catalog into spacerace-docs/
@@ -325,6 +328,48 @@ def cmd_mcp(a) -> int:
     return 0
 
 
+def cmd_fly(a) -> int:
+    from .twin.tune import fly, home_config, program_sources, starter_vehicle
+    asc, boo = program_sources()
+    r = fly(starter_vehicle(), home_config(live_wind_shear_ms=a.wind, payload_t=a.payload), asc,
+            None if a.no_booster else boo)
+    out = r.summary()
+    out["events"] = r.events + ([f"BOOSTER: {e}" for e in r.booster.events] if r.booster else [])
+    print(json.dumps(out, indent=2))
+    return 0 if r.ok else 1
+
+
+def cmd_qualify_twin(a) -> int:
+    from .twin.tune import qualify_launch_stack
+    rec = qualify_launch_stack(runs_per_scenario=a.runs, write=not a.dry)
+    for name, r in rec["scenarios"].items():
+        print(f"{name:20s} orbit {r['orbit_success']}/{r['runs']}  booster {r['booster_landed']}/"
+              f"{r['booster_attempts']}  peak q {r['peak_q_max']:.0f} Pa  peak g {r['peak_g_max']:.2f}  "
+              f"S2 margin {r['s2_prop_left_t_min']} t  {r['failures'] + r['booster_failures'] or ''}")
+    print("PASSED - programs marked qualified (sha-locked)" if rec["passed"] and not a.dry
+          else "PASSED (dry, nothing written)" if rec["passed"] else "FAILED - not qualified")
+    return 0 if rec["passed"] else 1
+
+
+def cmd_rehearse(a) -> int:
+    import tempfile
+    from pathlib import Path
+    from .daemon.control import load_catalog
+    from .db import GroundDB
+    from .rehearsal import rehearse_first_orbit
+    snap = json.loads((ROOT / "tests" / "fixture_telemetry_t0.json").read_text())
+    path = Path(a.db) if a.db else Path(tempfile.mkdtemp(prefix="gs-rehearsal-")) / "rehearsal.sqlite3"
+    r = rehearse_first_orbit(GroundDB(path), snap, load_catalog(), allow_unqualified=a.allow_unqualified,
+                             weather_script=a.weather.split(",") if a.weather else None)
+    for t, m in r["server_log"]:
+        print(f"tick {t:>3}  server  {m}")
+    for t, m in r["daemon_timeline"]:
+        print(f"tick {t:>3}  daemon  {m}")
+    print(f"\nresult: {r['final_step']}  halted={r['halted']}  pretend spend ${r['sim_cash_spent_usd']:,.0f}  "
+          f"(rehearsal DB: {path})")
+    return 0 if r["final_step"] == "done" else 1
+
+
 def cmd_resync(a) -> int:
     cfg, db, client = _deps()
     if not a.yes:
@@ -440,6 +485,10 @@ def main(argv: list[str] | None = None) -> int:
     qa.add_argument("--accept-fee", type=float, default=0.0, help="explicit USD fee budget ($750/scenario)")
     qa.add_argument("--promote", action="store_true", help="set qualified=true in manifest.json on full pass")
     qa.set_defaults(fn=cmd_qualify)
+    qt = qsub.add_parser("twin", help="$0 Monte Carlo qualification in the local flight simulator")
+    qt.add_argument("--runs", type=int, default=25)
+    qt.add_argument("--dry", action="store_true", help="report only; do not mark programs qualified")
+    qt.set_defaults(fn=cmd_qualify_twin)
 
     s = sub.add_parser("dashboard")
     s.add_argument("--json", action="store_true")
@@ -454,6 +503,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("nev").set_defaults(fn=cmd_nev)
     sub.add_parser("mcp").set_defaults(fn=cmd_mcp)
 
+    s = sub.add_parser("fly")
+    s.add_argument("--wind", type=float, default=19.4)
+    s.add_argument("--payload", type=float, default=0.0)
+    s.add_argument("--no-booster", action="store_true")
+    s.set_defaults(fn=cmd_fly)
+    s = sub.add_parser("rehearse")
+    s.add_argument("--db", help="rehearsal database path (default: new temp dir)")
+    s.add_argument("--weather", help="comma list of clearance per tick, e.g. scrub,scrub,caution,clear")
+    s.add_argument("--allow-unqualified", action="store_true")
+    s.set_defaults(fn=cmd_rehearse)
     s = sub.add_parser("resync")
     s.add_argument("--yes", action="store_true")
     s.set_defaults(fn=cmd_resync)

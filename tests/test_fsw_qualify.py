@@ -12,9 +12,19 @@ from groundseg.fsw import qualify, registry
 from groundseg.twin.vm import VmCompileError
 
 
+_REAL_MANIFEST_TEXT = registry.MANIFEST.read_text()
+
+
 def _copy_manifest(tmp_path: Path) -> Path:
+    """Copy of the real manifest with every program reset to unqualified, so these tests do not
+    depend on which programs the live manifest currently has qualified."""
     dst = tmp_path / "manifest.json"
     shutil.copy2(registry.MANIFEST, dst)
+    data = json.loads(dst.read_text())
+    for entry in data["programs"]:
+        entry["qualified"] = False
+        entry.pop("qualified_sha256", None)
+    dst.write_text(json.dumps(data, indent=2) + "\n")
     return dst
 
 
@@ -88,7 +98,7 @@ def test_registry_set_qualified_atomic_and_preserves_comment(tmp_path):
         registry.set_qualified("does-not-exist", True, manifest_path=tmp_manifest)
 
     # Repo manifest remains untouched
-    assert registry.get("albion-ascent").qualified is False
+    assert registry.MANIFEST.read_text() == _REAL_MANIFEST_TEXT  # real manifest untouched
 
 
 def test_registry_check_all_contracts_passes_and_detects_failures(tmp_path):
@@ -221,7 +231,7 @@ def test_qualify_flight_multi_seed_pass_promotes_and_persists_db(db, tmp_path):
 
     # Manifest promoted in tmp_manifest only
     assert registry.get("albion-ascent", manifest_path=tmp_manifest).qualified is True
-    assert registry.get("albion-ascent").qualified is False
+    assert registry.MANIFEST.read_text() == _REAL_MANIFEST_TEXT  # real manifest untouched
 
     # DB fsw_programs.twin_report persisted
     prog = registry.get("albion-ascent", manifest_path=tmp_manifest)
