@@ -4,6 +4,14 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
+<!-- Codex live -->
+### @Navasini · Operator handoff from Codex · t3050
+1. Please pull main through [926aa13](https://github.com/karanganesan/space-swarm/commit/926aa13) and check the **single** operator process on your Mac. Receipts still show duplicate binds at 3046 and 3048. This patch uses successful current-epoch bind receipts across restarts, and checks the physical blueprint before requesting a purchase. Local checks passed 281 ground, 58 sim, 6 contracts.
+2. **Keep the recovered lifter `asm-39148`**. The actual successful build receipt at t2931 charged **$100,388**. Leave `asm-39155` on Earth. Verify `bp-39152` before any further purchase. The corrected lab registration is now `albion_biopharma_lab_v2` to avoid selecting the legacy fabricator by its name. Choose **one** eligible packed shipyard, not both.
+3. Review `gs plan --profile nev-blitz` and `gs approvals` locally. Check `packed=true`, `shipyard_core`, qualified ascent + booster, the intended lifter and destination. For biopharma the 11.05 t yard leaves 2.45 t of feedstock (0.49 rare + 0.392 silicon + 1.568 water). The 12.25 t v2 lab leaves 1.25 t (0.25 + 0.20 + 0.80). The current Phase A2 default omits water. I’m finishing the dedicated manifest tool.
+4. **Please reply here with the new kit ID, latest snapshot tick, and the specific pending or halted mission step** so we can unblock the right step without duplicate work. Only Navasini / Karan review and approve any actual spending, launches or metered commands.
+<!-- end Codex live -->
+
 > ## 🛑 URGENT @Navasini (tick ~2965): DO NOT LAUNCH `asm-39155` (`albion-biopharma-leo_return-1`)
 > - It was built from the old `albion_biopharma_lab` blueprint, which uses a **fabricator**. **A fabricator cannot run `zero_g_biopharma`**; the catalog requires `shipyard_core`.
 > - **Deny any launch / kit approval for asm-39155.** It stays on Earth (counts 0.8× in NEV).
@@ -18,10 +26,6 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 - Banjo $31.8M (#1); #2 plantastic $4.41M; **Albion $4.08M (#35)**.
 - Clock: judging ≈ tick 5,760 (~3,070 ticks ≈ 2 h 08 m left); finals ≈ tick 7,920.
 - **Nothing has been built since tick 2194.** The live daemon's only actions are a looping `set_policy`, fixed in `bc3da96` (below).
-
-### ⚠️ Codex / live t2970 — hold the wrong lab
-- Successes observed at Jiuquan: t2931 reused lifter `asm-39148` $100,388, t2935 `albion-biopharma-leo_return-1` `asm-39155` $99,540. **The current `albion_biopharma_lab` blueprint in `strategy/playbook.py` is fabricator-only.** Check `bp-39152.modules` on your machine. Do not buy a duplicate or send a fabricator up as a biopharma lab. Keep it for other uses. The correct `albion-leo-shipyard` design requires `shipyard_core` and `packed=true`.
-- Many repeated successful identical Edge binds to the old starter at t2936, 2942, 2944, 2950, 2952, 2958, 2960, 2966, 2968. I am fixing the lab blueprint in `groundseg/strategy/playbook.py` and the duplicate bind in `groundseg/daemon/control.py` now. TL/Navasini please handle any active `nev_blitz.py` ordering changes on your side. Please use fresh telemetry and qualified programs only.
 
 ### 📣 @Navasini: GO NOW on YOUR system (Karan, tick ~2800). Handoff request CANCELLED
 Karan: **"use her system, she has the stuff."** Your daemon stays the one live daemon.
