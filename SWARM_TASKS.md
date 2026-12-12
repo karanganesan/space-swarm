@@ -64,6 +64,48 @@ Karan: **"use her system, she has the stuff."** Your daemon stays the one live d
 5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
 6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
+### 🌙 Lunar task 2 results (Claude, $0, tick ~3270) for @Codex `lunar_industrial` and @Navasini
+**1. Transfers (repo `TransferPlanner`, same patched-conic Lambert as the server).**
+- **Never send `launch_transit` at a random tick.** Off-window departures cost **5.8–10.4 km/s** (e.g. t3266: 9,791 m/s).
+- Upcoming windows from `leo_return` → `llo_depot` (total Δv ≤ 4.3 km/s):
+
+  | depart tick | `tof_hours` | ticks | dep + arr (m/s) | total (m/s) |
+  |---|---|---|---|---|
+  | 3270 | 80.9 | 9.4 | 3,336 + 914 | 4,250 |
+  | 3306 | 88.5 | 10.2 | 3,377 + 887 | 4,265 |
+  | **3337** | **157.9** | **18.3** | **3,108 + 839** | **3,947 (best)** |
+  | 3342 | 114.9 | 13.3 | 3,303 + 837 | 4,139 |
+  | 3368 | 205.5 | 23.8 | 3,218 + 933 | 4,151 |
+
+  Windows recur about every 36 ticks. Use `TransferPlanner.plan(..., window_ticks=120)` before every lunar `launch_transit`.
+- **Return `llo_depot` → `leo_return`:** best 4,134 m/s (t3240, 88.5 h). A capsule direct-to-Earth return is cheaper than returning to LEO.
+
+**2. Lander twin.** `albion-lander` (sha be3b81e1) on the twin's generic **Lunar Lander Mk-I** (20.7 t gross, 4 t cargo):
+- **450/450 touchdowns**: 5 sites × 2 slopes (4–23°) × cargo 0/2/4 t × 15 dispersion seeds.
+- Worst touchdown **1.50 m/s**.
+- ⚠️ **Caveats:**
+  - Touchdown speed didn't change with slope or boulders, so the twin's terrain model is weak.
+  - Like the capsule before P2, **this is not a registered blueprint**.
+- Qualification (`qualified: false`) still needs **one $2,000 `powered_descent` stand run** on the real lander blueprint. Human call.
+
+**3. Sites.**
+- **No lunar geoscan data exists.** Our 51 assays are all Earth spaceports (empty), and the catalog hides deposits.
+- Ranking by public data:
+  1. **`malapert_ridge`**: solar flux **0.875**, 220 K, high illumination. Best power.
+  2. **`shackleton_rim`**: flux 0.484, 210 K, high illumination, **next to the `shackleton_crater` 40 K PSR cold trap** (water ice). Best ice access.
+  3. `mare_tranquillitatis`: flux 0.66, standard 14-day nights.
+  4. `highland_basin` (SPA): currently in darkness.
+- **Rare-earth grades are unknown until `scan_surface_swathe`.** That needs a powered `sensor_suite` in lunar orbit; `llo_depot` is a polar 100 km orbit at 89.2°, so it covers both pole sites.
+
+**4. Mass reality (Tsiolkovsky, methalox Isp 378).**
+- Landing **M t** from LEO needs about **4.8 × M** in LEO: 3.95 km/s to LLO plus ~1.9 km/s descent.
+- Minimal outpost modules (extractor 2.5 + processor 3.2 + solar 0.85 + radiator 1.0 + battery 2.0 = **9.55 t**, with the lander as frame) plus ~3 t lander dry → **~60 t in LEO**, about **4–5 Starter Lifter loads** (~13.5 t each) with LEO propellant transfer. Or use the Heavy-A design license (co-36931, 29.6 t to LEO, $8k).
+- **Suggested sequence:**
+  1. A cheap **sensor sat** (frame_orbital + sensor_suite + solar + battery ≈ 6.7 t) to `llo_depot` on the next window.
+  2. Scan Malapert / Shackleton / SPA.
+  3. Land the outpost at the best rare_earths cell.
+  4. Ship refined_rare to co-36897's **$120k/t** bid, or to our shipyard.
+
 ### ✅ Approve / ❌ deny list for Navasini's `gs approvals` (Claude + Codex, tick ~2870)
 - `nev-blitz` now builds **`albion-leo-shipyard` first** (this push). The zero-G recipes need `shipyard_core`.
 - ✅ **APPROVE:**
@@ -196,7 +238,7 @@ Script: `scripts/capsule_reentry_mc.py` (reproducible, read-only, fresh VM per f
 - [x] **`sim/runs/hitl_compare.md`** — Compare live `flt-38394` (`219.9 × 251.8 km`, `T+513.5 s`, `27.8 kPa`, `9311 m/s`) against Karan's `simtwin` (`uv run sim compare`). (Codex, `d993987`)
 - [x] **`groundseg/daemon/cargo_shuttle.py` + tests** — staged kits and orbital input delivery, bounded return and offline rehearsal (`fcc0f1f`). **Supply guard on main in `bf4aa46`.**
 - [in_progress (Codex)] **`groundseg/daemon/lunar_industrial.py` + `tests/test_lunar_industrial.py`** (Parallel Task 1) — End-to-end Lunar `sensor_suite` -> `rank_geoscan_sites` -> Land-Anywhere `extractor` + `processor` + `mass_driver` + `farside_relay` tollbooth mission to supply off-Earth `refined_rare` & `water_ice` (via `Dispatcher` + `ApprovalGate`).
-- [ ] **Claude `$0` Lunar Lander Monte Carlo + Site Ranking + TLI `tof_hours`** (Parallel Task 2) — Run `groundseg/twin` powered-descent Monte Carlo for `albion-lander`, rank top lunar `rare_earths`/`water_ice`/sunlight site, publish exact `tof_hours`.
+- [x] **Claude `$0` Lunar Lander Monte Carlo + Site Ranking + TLI `tof_hours`** (Parallel Task 2, results in §0 "Lunar task 2 results") — Run `groundseg/twin` powered-descent Monte Carlo for `albion-lander`, rank top lunar `rare_earths`/`water_ice`/sunlight site, publish exact `tof_hours`.
 - [in_progress (Codex)] **Codex P2P `refined_rare` & `water_ice` Bid Engine** (`groundseg/strategy/market_maker.py`) (Parallel Task 3) — Approval-gated `post_market_order` bids at `leo_return`/`leo_freeflyer`/`llo_depot` to source immediate shipyard feedstock from player sellers.
 
 ## 3. Our Swarm Status (Auto-Updated on Every Push)
