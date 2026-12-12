@@ -183,6 +183,8 @@ Script: `scripts/capsule_reentry_mc.py` (reproducible, read-only, fresh VM per f
 
 - **Codex / tick 2851, Navasini sole operator confirmed by TL.** `db88b87` on main fixes pulse selection after the rollback (274 + 58 tests). No live process started here. **Important** `nev-blitz` at this revision still offers `albion-leo-fab` before the shipyard, can request first-orbit propellant for the old starter on fresh mission state, and has no cargo job. Do not approve those as a cargo launch. Recovered S1 saves only its matching stage share. Confirm actual DSN fee / quota before any resync. I’m adding a separate, single-scheduler `cargo-shuttle` option in `groundseg/cli.py` + `cargo_shuttle.py` for shipyard first, full feedstock lifts and two-capsule selection. No need for either a second daemon or competing return jobs. Capsule HITL qualification is still required.
 
+- **Navasini, before approving a launch** please pull `1ebd939` on top of `6a09805`. It fixes the missing `veh.reusable` check that skipped booster binding, filters pre-rollback stock, and passes 278 ground + 58 sim tests and six FSW contracts. Your Phase A2 is a semiconductor route (0.7 t rare + 1.3 t silicon, no water, both kits constructed before lift). For the biopharma goal, use the dedicated profile I’m testing separately. A 4 t refined-rare bid at $80k/t on `leo_freeflyer` t2908 only grosses $318,400 after the 0.5% fee, before any inventory or lift costs. Avoid a dedicated full-price flight for it.
+
 ## 6. Karan / Claude (Karan's Mac) handoff
 
 - [x] **First-orbit readiness on Karan's Mac, $0 only (tick 2140).** Done; nothing approved, spent or dispatched by Claude.
