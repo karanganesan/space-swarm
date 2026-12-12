@@ -499,10 +499,23 @@ def test_site_guardian_eclipse_power_budget_and_bakeout_deferral():
     # Dusk (sun=0.088) cuts duty to 0.0 so night begins at 100% battery
     cmd_dusk, _ = run("albion-site-guardian", {"solar_flux": 0.088, "battery_pct": 1.0, "bus_temp_k": 280.0})
     assert cmd_dusk["duty_cycle"] == 0.0
-    # Cold eclipse stows radiator below 255 K and holds gentle 228 K survival heater (never opening 268 K louver)
+    # Cold eclipse stows radiator below 255 K and holds gentle eclipse survival heater
     cmd_cool, _ = run("albion-site-guardian", {"solar_flux": 0.0, "bus_temp_k": 240.0, "battery_pct": 0.8,
                                                "battery_kwh": 680.0, "base_draw_kw": 4.5})
     assert cmd_cool["coolant_loop"] == 0 and cmd_cool["heater_kw"] == 0.0
     cmd_cold, _ = run("albion-site-guardian", {"solar_flux": 0.0, "bus_temp_k": 224.0, "battery_pct": 0.8,
                                                "battery_kwh": 680.0, "base_draw_kw": 4.5})
     assert cmd_cold["coolant_loop"] == 0 and 0.0 < cmd_cold["heater_kw"] <= 5.5
+    # Exact server lunar_night t=14 regression (base_draw_kw=82.0 must NOT clamp heater to 0)
+    cmd_t14, _ = run("albion-site-guardian", {
+        "solar_flux": 0.0, "bus_temp_k": 214.3, "env_temp_k": 95.0,
+        "battery_pct": 702.6 / 850.0, "battery_kwh": 702.6, "base_draw_kw": 82.0,
+    })
+    assert cmd_t14["heater_kw"] >= 3.0 and cmd_t14["coolant_loop"] == 0
+    assert cmd_t14["duty_cycle"] == 0.0 and cmd_t14["enabled"] is False
+    # Dusk pre-heat approaching cold night with full battery stores thermal margin safely (<345 K)
+    cmd_preheat, _ = run("albion-site-guardian", {
+        "solar_flux": 0.35, "ticks_to_lighting_change": 3, "env_temp_k": 158.0,
+        "bus_temp_k": 265.9, "battery_pct": 1.0, "battery_kwh": 850.0, "solar_gen_kw": 40.0,
+    })
+    assert cmd_preheat["coolant_loop"] == 0 and cmd_preheat["heater_kw"] > 10.0 and cmd_preheat["duty_cycle"] == 0.0

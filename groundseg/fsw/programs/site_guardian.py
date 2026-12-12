@@ -22,6 +22,12 @@ def step_site(telem, mem):
         sun = 1.0
     nuc = telem.get("nuclear_gen_kw") or 0.0
     cold_dark = sun <= 0.05 and nuc < 10.0
+    tl = telem.get("ticks_to_lighting_change", 99)
+    if tl == None:
+        tl = 99
+    env_t = telem.get("env_temp_k", 250.0)
+    if env_t == None:
+        env_t = 250.0
 
     if telem.get("sel_latched"):
         cmd["avionics_power_cycle"] = True
@@ -33,21 +39,31 @@ def step_site(telem, mem):
     if (telem.get("collision_risk_pct") or 0.0) > 2.5 or telem.get("in_conjunction"):
         cmd["evade_conjunction"] = True
 
-    # Thermal & coolant loop failover (stowed radiator + gentle 228 K eclipse survival heater)
+    # Thermal & coolant loop failover (stowed radiator + eclipse survival heater + dusk pre-heat)
     duty = 1.0
     if cold_dark:
-        if temp < 221.0:
-            heater = clamp((228.0 - temp) * 0.85, 2.0, 10.0)
-        elif temp < 228.0:
-            heater = clamp((228.0 - temp) * 0.45, 0.0, 5.5)
+        cmd["enabled"] = False
+        if temp < 221.5:
+            heater = clamp((222.5 - temp) * 0.55 + 1.4, 1.5, 12.0)
+        elif temp < 225.0:
+            heater = clamp((225.0 - temp) * 0.35, 0.0, 2.5)
         else:
             heater = 0.0
         bkwh_h = telem.get("battery_kwh")
         if bkwh_h != None and heater > 0.0:
-            max_h = max(0.0, bkwh_h / 8.64 - (telem.get("base_draw_kw", 4.5) or 4.5))
+            max_h = max(0.0, bkwh_h / 9.2 - 0.5)
             if heater > max_h:
                 heater = max_h
         loop = 0 if temp < 255.0 else (1 if temp < 300.0 else 3)
+    elif nuc < 10.0 and tl <= 5 and env_t < 210.0 and batt > 0.94 and temp < 342.0:
+        loop = 0
+        sgen = telem.get("solar_gen_kw")
+        if sgen != None:
+            h_cap = max(0.0, sgen - 2.0)
+        else:
+            h_cap = 20.0 if sun > 0.15 else 6.0
+        heater = clamp((342.0 - temp) * 0.45, 0.0, min(30.0, h_cap))
+        duty = 0.0
     else:
         heater = clamp((260.0 - temp) * 1.5, 2.0, 150.0) if temp < 250.0 else 0.0
         loop = 1 if temp < 300.0 else 3
@@ -80,9 +96,6 @@ def step_site(telem, mem):
         if len(vent) > 0:
             cmd["vent"] = vent
 
-    tl = telem.get("ticks_to_lighting_change", 99)
-    if tl == None:
-        tl = 99
     if batt < 0.15:
         duty = 0.0 if sun <= 0.05 else min(duty, 0.05)
     elif batt < 0.25:
@@ -102,13 +115,11 @@ def step_site(telem, mem):
         elif tl <= 4 and batt < 0.80:
             duty = min(duty, 0.60 if batt < 0.55 else 0.80)
     else:
-        base = telem.get("base_draw_kw", 5.0)
-        if base == None:
-            base = 5.0
+        base = min(5.0, telem.get("base_draw_kw", 4.5) or 4.5)
         p_surv = base + heater + cryo
         if nuc < p_surv:
             rem_h = max(1.0, tl) * 8.64
-            h_est = max(heater, 3.0) if (tl > 4 and (telem.get("env_temp_k", 250.0) or 250.0) < 220.0) else heater
+            h_est = max(heater, 3.0) if (tl > 4 and env_t < 220.0) else heater
             e_surv = (base + h_est + cryo - nuc) * rem_h * 1.20
             bkwh = telem.get("battery_kwh")
             if bkwh == None and (telem.get("battery_cap_kwh") or 0.0) > 0.0:

@@ -522,6 +522,31 @@ def test_fault_responder_does_not_resend_accepted_safe_mode(db, snapshot):
     assert len(client.posts) == 1
 
 
+def test_fault_responder_binds_site_guardian_to_faulted_orbital_lifter(db, snapshot):
+    _grant_all(db)
+    snap = seed_world(db, snapshot, epoch=1, tick=20)
+    snap["inventories"] = {"leo_return": {}}
+    snap["assemblies"]["asm_starter_lifter_1"] = {
+        "assembly_id": "asm_starter_lifter_1",
+        "blueprint_id": "bp_starter_lifter_mk1",
+        "node_id": "leo_return",
+        "in_transit": False,
+        "health": 0.79,
+        "has_fault": True,
+        "site_autonomy_program_id": None,
+        "policy": {"duty_cycle": 0.0, "enabled": False},
+    }
+    db.save_state_snapshot(20, True, snap)
+    client = FakeClient()
+    fr = FaultResponder(db, Dispatcher(db, client, live=True))
+    out = fr.tick(build_world(db))
+    assert "queued" in out
+    kinds = [a["kind"] for a in client.posts[0][1]]
+    assert "bind_site_autonomy" in kinds
+    bind = next(a for a in client.posts[0][1] if a["kind"] == "bind_site_autonomy")
+    assert bind["assembly_id"] == "asm_starter_lifter_1"
+
+
 # --------------------------------------------------------------------------- 6. OrbitalTransferMission
 def test_orbital_transfer_mission_lambert_and_pass_gating(db, snapshot, catalog):
     _grant_all(db)

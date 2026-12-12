@@ -683,13 +683,13 @@ class FaultResponder:
                 })
                 repaired_aids.add(aid)
 
-            # 4. Off-Earth industrial assembly missing site_autonomy_program_id
+            # 4. Off-Earth industrial or faulted assembly missing site_autonomy_program_id
             bp = w.blueprints.get(asm.blueprint_id) if asm.blueprint_id else None
             if (
                 asm.node_id
                 and not self._is_earth(asm.node_id)
                 and not asm.site_autonomy_program_id
-                and self._is_industrial(asm, bp)
+                and (self._is_industrial(asm, bp) or asm.has_fault or asm.active_fault is not None)
                 and site_prog is not None
                 and (site_prog.qualified or self.allow_unqualified_autonomy)
                 and site_prog.lint().ok

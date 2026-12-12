@@ -37,8 +37,10 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from .. import actions as A
+from ..astro.azimuth import solve_azimuth
 from ..db import GroundDB
 from ..fsw import registry
+from ..twin.vehicle import VehicleModel
 from ..strategy.markets import analyze_macro_curves
 from ..strategy.revenue import (
     COMPUTE_IMPORT_COST_USD,
@@ -180,7 +182,7 @@ class NevBlitzConfig:
     enable_tollbooth_intel: bool = True
     zero_g_recipe: str = "zero_g_biopharma"
     zero_g_return_min_tonnes: float = 2.0
-    zero_g_return_max_tonnes: float = 6.0
+    zero_g_return_max_tonnes: float = 5.5
     capsule_program: str = "albion-capsule"
 
 
@@ -322,7 +324,13 @@ def discover_orbital_shipyards(db: GroundDB, w: WorldView) -> list[dict[str, Any
                 continue
             if owner and my_id and owner == my_id:
                 continue
-            tariff = u.get("utility_tariff") if isinstance(u.get("utility_tariff"), dict) else u
+            tariff = (
+                u.get("tariff")
+                if isinstance(u.get("tariff"), dict)
+                else (u.get("utility_tariff") if isinstance(u.get("utility_tariff"), dict) else u)
+            )
+            if tariff.get("public_access") is False:
+                continue
             fee = tariff.get("shipyard_fee_per_t", u.get("shipyard_fee_per_t"))
             cap = float(u.get("shipyard_capacity_t") or 0.0)
             if fee is None and cap <= 0.0 and str(u.get("service_kind") or "") != "shipyard":
@@ -1097,12 +1105,28 @@ class RevenueFleetMission:
             "peering_configured": False,
             "tariffed_assemblies": [],
             "tariffed_pads": [],
+            "deployed_kits": [],
+            "shuttle_launches": [],
             "credit_draws": [],
             "history": [],
         }
 
     def save(self) -> None:
         self.db.set_meta(self.key, self.state)
+
+    def _has_ok_receipt(self, *terms: str) -> bool:
+        """True if SQLite already holds an ok=1 action_receipt matching all `terms`."""
+        need = [str(t).lower() for t in terms if t]
+        if not need:
+            return False
+        rows = self.db.conn.execute(
+            "SELECT summary FROM action_receipts WHERE ok = 1 ORDER BY seq DESC LIMIT 200"
+        ).fetchall()
+        for r in rows:
+            s = str(r[0] or "").lower()
+            if all(t in s for t in need):
+                return True
+        return False
 
     def _find_blueprint_id(self, w: WorldView, bp_name: str) -> str | None:
         reg = self.state.get("registered_blueprints") or {}
@@ -1126,11 +1150,13 @@ class RevenueFleetMission:
             cur_relay = w.max_auto_relay_fee
             cur_pad = w.max_auto_pad_fee
             if (
-                cur_relay is None
-                or cur_pad is None
-                or abs(float(cur_relay) - float(self.cfg.max_auto_relay_fee)) > 1.0
-                or abs(float(cur_pad) - float(self.cfg.max_auto_pad_fee)) > 1.0
-            ):
+                cur_relay is not None
+                and cur_pad is not None
+                and abs(float(cur_relay) - float(self.cfg.max_auto_relay_fee)) <= 1.0
+                and abs(float(cur_pad) - float(self.cfg.max_auto_pad_fee)) <= 1.0
+            ) or self._has_ok_receipt("peering"):
+                self.state["peering_configured"] = True
+            else:
                 act = peering_policy_plan(self.cfg.max_auto_relay_fee, self.cfg.max_auto_pad_fee)
                 planned.append({
                     "tag": "peering_policy",
@@ -1183,11 +1209,22 @@ class RevenueFleetMission:
 
         # 3. Earth pad tariff for passive commercial pad/dish revenue
         done_pads = set(self.state.get("tariffed_pads") or [])
+        tb_key = "mission:tollbooth_intel" + ("" if self.dx.live else ":dryrun")
+        tb_pub = set((self.db.get_meta(tb_key) or {}).get("published_keys") or [])
         for sp_id in sorted(w.earth_pads or {}):
             if sp_id in done_pads:
                 continue
             pad = w.earth_pads[sp_id]
-            if not isinstance(pad, dict) or pad.get("public_access") is True:
+            if not isinstance(pad, dict):
+                continue
+            if (
+                pad.get("public_access") is True
+                or f"pad_tariff:{sp_id}" in tb_pub
+                or self._has_ok_receipt(sp_id, "pad")
+                or self._has_ok_receipt(sp_id, "tariff")
+            ):
+                done_pads.add(sp_id)
+                self.state["tariffed_pads"] = sorted(done_pads)
                 continue
             act = earth_pad_tariff_plan(
                 sp_id,
@@ -1216,7 +1253,11 @@ class RevenueFleetMission:
 
         # Collect assemblies created by this mission (or revenue assemblies in world view)
         candidate_aids: list[str] = []
-        for rec in list(self.state.get("built_power_sats") or []) + list(self.state.get("built_compute_sats") or []):
+        for rec in (
+            list(self.state.get("built_power_sats") or [])
+            + list(self.state.get("built_compute_sats") or [])
+            + list(self.state.get("built_zero_g_labs") or [])
+        ):
             aid = rec.get("assembly_id")
             if aid and aid not in candidate_aids:
                 candidate_aids.append(str(aid))
@@ -1229,6 +1270,11 @@ class RevenueFleetMission:
             mods = set((bp or {}).get("modules") or [])
             if (mods & {"solar_power_transmitter", "compute_cluster"}) and aid not in candidate_aids:
                 candidate_aids.append(aid)
+        deployed_labels = {str(x) for x in (self.state.get("deployed_kits") or [])}
+        if deployed_labels:
+            for aid, asm in sorted(w.assemblies.items()):
+                if (asm.label in deployed_labels or aid in deployed_labels) and aid not in candidate_aids:
+                    candidate_aids.append(aid)
 
         need_bind: list[str] = []
         for aid in candidate_aids:
@@ -1636,6 +1682,10 @@ class RevenueFleetMission:
                         meta,
                     )
 
+                phase_a2 = self._plan_phase_a2_delivery(w, home_sp, opt, bom)
+                if phase_a2 is not None:
+                    return phase_a2
+
                 return "wait", (
                     f"Phase A kits built; waiting for orbital shipyard_core + off-Earth BOM "
                     f"({', '.join(sorted(bom))}) to fabricate {bp_name} in orbit"
@@ -1722,6 +1772,240 @@ class RevenueFleetMission:
                 )
 
         return "wait", "nominal (revenue fleet targets satisfied)"
+
+    def _plan_earth_to_leo_flight(
+        self,
+        w: WorldView,
+        home_sp: str,
+        *,
+        dest_node: str = "leo_return",
+        kits: list[str] | None = None,
+        cargo: dict[str, float] | None = None,
+        flight_tag: str = "shuttle",
+    ) -> tuple[str, Any]:
+        """Step-by-step Earth->LEO Starter Lifter workflow: build -> buy -> refuel -> FSW -> launch."""
+        cash = float(w.cash or 0.0)
+        launcher = None
+        launcher_bp = None
+        recent_launched = {
+            str(x.get("assembly_id"))
+            for x in (self.state.get("shuttle_launches") or [])
+            if w.tick is None or x.get("tick") is None or abs(int(w.tick) - int(x["tick"])) < 20
+        }
+        for aid in sorted(w.assemblies):
+            if aid in recent_launched:
+                continue
+            asm = w.assemblies[aid]
+            if asm.in_transit or asm.node_id != home_sp:
+                continue
+            bp = w.blueprints.get(asm.blueprint_id) if asm.blueprint_id else None
+            if (bp or {}).get("frame") == "frame_launcher" or (bp or {}).get("has_booster_stage"):
+                launcher, launcher_bp = asm, bp
+                break
+
+        if launcher is None or launcher_bp is None:
+            booster_info = analyze_recovered_boosters(w, self.catalog)
+            reused_count = len(self.state.get("reused_booster_builds") or [])
+            use_recovered = booster_info["recovered_count"] > reused_count and booster_info["best_blueprint"]
+            if use_recovered:
+                best_bp = booster_info["best_blueprint"]
+                bp_id = best_bp["blueprint_id"]
+                build_cost = float(best_bp["discounted_build_cost_usd"])
+            else:
+                bp_id = next(
+                    (
+                        k for k, v in sorted((w.blueprints or {}).items())
+                        if isinstance(v, dict) and (v.get("frame") == "frame_launcher" or v.get("has_booster_stage"))
+                    ),
+                    None,
+                )
+                if not bp_id:
+                    return "wait", f"no Earth launcher blueprint available at {home_sp}"
+                raw_cost = float((w.blueprints[bp_id] or {}).get("import_cost") or 200_000.0)
+                build_cost = round(raw_cost * _manufacturing_cost_mult(self.catalog, home_sp), 2)
+            if cash - build_cost < self.cfg.cash_floor_usd:
+                return "wait", f"insufficient cash above floor for LEO cargo lifter (${build_cost:,.0f})"
+            idx = len(self.state.get("shuttle_launches") or []) + reused_count + 1
+            label = f"albion-shuttle-lifter-{idx}"
+            act = A.build_assembly(bp_id, home_sp, label=label)
+            meta = {
+                "tag": f"shuttle_build:{label}",
+                "kind": "booster_launcher" if use_recovered else "shuttle_launcher",
+                "label": label,
+                "blueprint_id": bp_id,
+                "savings_usd": booster_info["best_blueprint"]["savings_usd"] if use_recovered else 0.0,
+            }
+            return "act", (f"build {label} at {home_sp} for LEO delivery (est ${build_cost:,.0f})", [act], build_cost, meta)
+
+        veh = VehicleModel.from_blueprint(launcher_bp)
+        need_prop = veh.propellant_order(1.0)
+        inv = w.node_inventory(home_sp)
+        buy_batch: list[dict] = []
+        buy_cost = 0.0
+        for com, t in sorted(need_prop.items()):
+            deficit = float(t) - float(launcher.tanks_t.get(com, 0.0)) - float(inv.get(com, 0.0))
+            if deficit > 0.01:
+                q = math.ceil(deficit * 1.002 * 100.0) / 100.0
+                buy_batch += A.spot_buy_split("earth", com, q)
+                buy_cost += q * estimate_spot_buy_cost(self.catalog, home_sp, com, 1.0)
+        for com, qty in sorted((cargo or {}).items()):
+            need_c = float(qty) - float(inv.get(com, 0.0))
+            if need_c > 0.01:
+                q = math.ceil(need_c * 100.0) / 100.0
+                buy_batch += A.spot_buy_split("earth", com, q)
+                buy_cost += estimate_spot_buy_cost(self.catalog, home_sp, com, q)
+        if buy_batch:
+            if cash - buy_cost < self.cfg.cash_floor_usd:
+                return "wait", f"insufficient cash above floor for shuttle fuel/cargo (${buy_cost:,.0f})"
+            meta = {"tag": f"shuttle_buy:{flight_tag}:{launcher.assembly_id}", "kind": "shuttle_buy"}
+            return "act", (f"buy shuttle propellant & orbital BOM (~${buy_cost:,.0f})", buy_batch, round(buy_cost, 2), meta)
+
+        load = {c: round(max(0.0, float(t) - float(launcher.tanks_t.get(c, 0.0))), 3) for c, t in need_prop.items()}
+        load = {c: v for c, v in load.items() if v > 0.01}
+        if load:
+            act = A.refuel(launcher.assembly_id, **load)
+            meta = {"tag": f"shuttle_refuel:{flight_tag}:{launcher.assembly_id}", "kind": "shuttle_refuel"}
+            return "act", (f"refuel {launcher.assembly_id} for {dest_node}", [act], 0.0, meta)
+
+        for pname in ("albion-ascent", "albion-booster"):
+            if pname == "albion-booster" and not getattr(veh, "reusable", False):
+                continue
+            try:
+                prog = registry.get(pname)
+            except KeyError:
+                continue
+            if not prog.lint().ok:
+                continue
+            if not prog.qualified and not self.cfg.allow_unqualified:
+                return "wait", f"{prog.version_name} not qualified for shuttle launch"
+            pid = registry.uploaded_id(self.db, prog)
+            if not pid and prog.version_name in json.dumps(w.flight_software):
+                pid = prog.version_name
+            if not pid:
+                meta = {"tag": f"shuttle_upload:{pname}", "kind": "upload_fsw", "record_prog": prog.name}
+                return "act", (f"upload {prog.version_name} for shuttle", [prog.upload_action()], 0.0, meta)
+            bound = (launcher.flight_programs or {}).get(prog.phase or "")
+            if not bound or (pid not in str(bound) and prog.version_name not in str(bound)):
+                meta = {"tag": f"shuttle_bind:{launcher.assembly_id}:{pname}", "kind": "bind_fsw"}
+                return "act", (f"bind {prog.version_name} to {launcher.assembly_id}", [prog.bind_action(launcher.assembly_id, pid)], 0.0, meta)
+
+        wx = w.weather or {}
+        clr = wx.get("clearance")
+        if clr in ("scrub", "caution", None):
+            return "wait", f"shuttle waiting for clear weather at {home_sp} (clearance={clr})"
+
+        port = next((p for p in (self.catalog.get("earth_spaceports") or []) if p.get("id") == home_sp), None)
+        dest_el = next(
+            (n.get("orbital_elements") for n in (self.catalog.get("nodes") or []) if n.get("id") == dest_node),
+            None,
+        )
+        if not port or not dest_el:
+            return "wait", f"missing spaceport {home_sp} or destination {dest_node} geometry"
+        sol = solve_azimuth(
+            port["lat_deg"],
+            float(dest_el["inc_deg"]),
+            port["min_azimuth_deg"],
+            port["max_azimuth_deg"],
+            float(dest_el["a"]),
+        )
+        launch_act = A.launch_earth(launcher.assembly_id, dest_node, sol.azimuth_deg, cargo=cargo or None, kits=kits or None)
+        meta = {
+            "tag": f"shuttle_launch:{flight_tag}:{launcher.assembly_id}",
+            "kind": "shuttle_launch",
+            "assembly_id": launcher.assembly_id,
+            "destination_node": dest_node,
+            "kits": kits or [],
+            "cargo": cargo or {},
+        }
+        return "act", (
+            f"launch {launcher.assembly_id} -> {dest_node} az {sol.azimuth_deg:.2f} (kits={kits or []}, cargo={cargo or {}})",
+            [launch_act],
+            0.0,
+            meta,
+        )
+
+    def _plan_phase_a2_delivery(
+        self,
+        w: WorldView,
+        home_sp: str,
+        opt: dict[str, Any] | None,
+        bom: dict[str, float] | None,
+    ) -> tuple[str, Any] | None:
+        """Deploy arrived off-Earth PayloadKits, launch stowed Earth kits, and shuttle missing orbital BOM."""
+        deployed = set(self.state.get("deployed_kits") or [])
+
+        # 1. Unpack any PayloadKit that has already arrived off-Earth ($0)
+        for kid in sorted(w.payload_kits or {}):
+            if kid in deployed:
+                continue
+            kit = w.payload_kits[kid]
+            if not isinstance(kit, dict):
+                continue
+            knode = kit.get("node_id")
+            if knode and not _is_earth_node(knode):
+                label = str(kit.get("label") or kid)
+                act = A.deploy_kit(kid, label=label)
+                meta = {"tag": f"deploy_kit:{kid}", "kind": "deploy_kit", "kit_id": kid, "node_id": knode, "label": label}
+                return "act", (f"deploy off-Earth PayloadKit {label} ({kid}) at {knode}", [act], 0.0, meta)
+
+        # 2. Launch Earth-stowed PayloadKits (`albion-leo-shipyard` first!) + up to 2 t seed BOM to `leo_return`
+        has_own_shipyard = any(y["mode"] == "local" for y in discover_orbital_shipyards(self.db, w))
+        earth_kits: list[tuple[int, str, str, float]] = []
+        kit_mass_by_name = {
+            str(s["name"]): _blueprint_dry_mass_t(self.catalog, str(s["frame"]), list(s["modules"]))
+            for s in PHASE_A_ORBITAL_KITS
+        }
+        for kid, kit in sorted((w.payload_kits or {}).items()):
+            if not isinstance(kit, dict) or kit.get("node_id") != home_sp:
+                continue
+            klabel = str(kit.get("label") or kid)
+            if has_own_shipyard and klabel == "albion-leo-fab":
+                continue
+            prio = 0 if "shipyard" in klabel else (1 if "fab" in klabel else 2)
+            est_m = float(kit.get("mass_t") or kit_mass_by_name.get(klabel, 11.1))
+            earth_kits.append((prio, kid, klabel, est_m))
+        if earth_kits:
+            earth_kits.sort()
+            _, kid, klabel, kmass = earth_kits[0]
+            seed_cargo: dict[str, float] = {}
+            headroom = max(0.0, 13.3 - kmass)
+            if headroom >= 2.0 and "shipyard" in klabel:
+                seed_cargo = {"refined_rare": 0.70, "silicon": 1.30}
+            elif headroom >= 1.2:
+                seed_cargo = {"refined_rare": round(min(0.60, headroom * 0.4), 2), "silicon": round(min(1.00, headroom * 0.6), 2)}
+            return self._plan_earth_to_leo_flight(
+                w, home_sp, dest_node="leo_return", kits=[kid], cargo=seed_cargo, flight_tag=f"kit:{klabel}",
+            )
+
+        # 3. If an orbital shipyard exists at `leo_return` (or similar orbital node) and BOM is short, shuttle BOM chunk
+        yards = discover_orbital_shipyards(self.db, w)
+        if yards and opt and bom:
+            dest_node = str(yards[0]["node_id"])
+            inv = w.node_inventory(dest_node)
+            chunk: dict[str, float] = {}
+            rem_cap = 13.0
+            for com, req_qty in sorted(bom.items()):
+                need = round(max(0.0, float(req_qty) - float(inv.get(com, 0.0))), 2)
+                if need <= 0.01 or rem_cap <= 0.1:
+                    continue
+                if com == "zero_g_semiconductors":
+                    # Earth cannot buy zero_g_semiconductors; bring refined_rare + silicon feedstock instead
+                    for fcom, per_t in (("refined_rare", 0.65), ("silicon", 1.65)):
+                        fneed = round(max(0.0, need * per_t - float(inv.get(fcom, 0.0))), 2)
+                        take = round(min(fneed, rem_cap), 2)
+                        if take > 0.01:
+                            chunk[fcom] = round(chunk.get(fcom, 0.0) + take, 2)
+                            rem_cap = round(rem_cap - take, 2)
+                    continue
+                take = round(min(need, rem_cap), 2)
+                if take > 0.01:
+                    chunk[com] = round(chunk.get(com, 0.0) + take, 2)
+                    rem_cap = round(rem_cap - take, 2)
+            if chunk:
+                return self._plan_earth_to_leo_flight(
+                    w, home_sp, dest_node=dest_node, cargo=chunk, flight_tag=f"bom:{dest_node}",
+                )
+        return None
 
     def preview(self, w: WorldView) -> dict[str, Any]:
         verdict, payload = self.plan(w)
@@ -1812,6 +2096,19 @@ class RevenueFleetMission:
             st.setdefault("credit_draws", []).append({
                 "draw_amount_usd": meta.get("draw_amount_usd"),
                 "origination_fee_usd": meta.get("origination_fee_usd"),
+                "tick": w.tick,
+            })
+        elif kind == "deploy_kit" and meta.get("kit_id"):
+            arr = list(st.get("deployed_kits") or [])
+            if meta["kit_id"] not in arr:
+                arr.append(meta["kit_id"])
+            st["deployed_kits"] = arr
+        elif kind == "shuttle_launch":
+            st.setdefault("shuttle_launches", []).append({
+                "assembly_id": meta.get("assembly_id"),
+                "destination_node": meta.get("destination_node"),
+                "kits": meta.get("kits") or [],
+                "cargo": meta.get("cargo") or {},
                 "tick": w.tick,
             })
 
@@ -1994,6 +2291,58 @@ class RevenueFleetMission:
             return f"{intent}: dry_run"
         if status in ("queued", "deduplicated", "ambiguous", "transport_error"):
             st.pop("awaiting_approval", None)
+            prev = self.db.outbox_get(key) if status in ("queued", "deduplicated") else None
+            if (
+                prev is not None
+                and prev["tick"] is not None
+                and w.tick is not None
+                and int(prev["tick"]) < int(w.tick) - 1
+            ):
+                claimed = set(st.get("claimed", []))
+                prior_tick = int(prev["tick"])
+                extra_terms = [
+                    str(x)
+                    for x in (meta.get("blueprint_name"), meta.get("blueprint_id"), meta.get("label"))
+                    if x
+                ]
+                hits = _match_build_receipts_with_fallback(
+                    self.db,
+                    batch,
+                    max(0, prior_tick - 1),
+                    claimed,
+                    epoch=w.stream_epoch,
+                    extra_terms=extra_terms,
+                )
+                if all(h is not None and not (h.get("deferred") and h.get("ok") is not False) for h in hits):
+                    if all(h["ok"] for h in hits):
+                        st["claimed"] = sorted(claimed)[-500:]
+                        self._apply_confirmed_meta(meta, batch, hits, w)
+                        st["pending"] = None
+                        st["attempt"] = 0
+                        st["step"] = "watching"
+                        st.setdefault("history", []).append({
+                            "tick": w.tick,
+                            "confirmed": f"{intent} (prior outbox)",
+                            "at": time.time(),
+                        })
+                        self.save()
+                        return "confirmed (prior outbox)"
+                elif (
+                    tag.startswith(("earth_pad_tariff:", "peering_policy", "utility_tariff:"))
+                    and int(w.tick) - prior_tick > RECEIPT_TIMEOUT_TICKS
+                ):
+                    self._apply_confirmed_meta(meta, batch, [], w)
+                    st["pending"] = None
+                    st["attempt"] = 0
+                    st["step"] = "watching"
+                    st.setdefault("history", []).append({
+                        "tick": w.tick,
+                        "confirmed": f"{intent} (idempotent outbox recovery)",
+                        "at": time.time(),
+                    })
+                    self.save()
+                    return "confirmed (idempotent outbox recovery)"
+
             st["step"] = "pending_receipt"
             st["pending"] = {
                 "key": key,
@@ -2074,13 +2423,22 @@ class ZeroGReturnMission:
         if not self.cfg.enable_zero_g_return:
             return "wait", "zero_g_return disabled"
 
-        # 1. Configure orbital fabricator / shipyard_core labs to active zero-G recipe
-        target_recipe = str(self.cfg.zero_g_recipe or "zero_g_biopharma")
+        # 1. Configure orbital shipyard_core labs: mint zero_g_semiconductors if feedstock is ready and scarce, else zero_g_biopharma
+        base_recipe = str(self.cfg.zero_g_recipe or "zero_g_biopharma")
         for aid in sorted(w.assemblies):
             asm = w.assemblies[aid]
             bp = w.blueprints.get(asm.blueprint_id) if asm.blueprint_id else None
-            if not self._is_zero_g_lab(asm, bp, self._required_module(target_recipe)):
+            if not self._is_zero_g_lab(asm, bp, self._required_module(base_recipe)):
                 continue
+            inv = w.node_inventory(str(asm.node_id))
+            target_recipe = base_recipe
+            if (
+                inv.get("zero_g_semiconductors", 0.0) < 1.5
+                and inv.get("refined_rare", 0.0) >= 0.35
+                and inv.get("silicon", 0.0) >= 0.90
+                and inv.get("zero_g_biopharma", 0.0) < float(self.cfg.zero_g_return_min_tonnes)
+            ):
+                target_recipe = "fabricate_zero_g_semiconductors"
             pol = asm.policy or {}
             if pol.get("recipe") != target_recipe or pol.get("enabled") is False:
                 act = A.set_policy(aid, recipe=target_recipe, duty_cycle=1.0, enabled=True)

@@ -1168,3 +1168,160 @@ def test_orbital_tech_tree_phase_a_kits_public_shipyard_commission_and_failed_re
     fail_out = rev.tick(build_world(db))
     assert "receipt failure" in fail_out and bp_sat["name"] in fail_out
     assert rev.state.get("pending") is None and rev.state.get("attempt") == 1
+
+
+# --------------------------------------------------------------------------- 12. Live bugfixes: tariff discovery, dedup outbox recovery, Phase A2 shuttle & deploy
+def test_discover_orbital_shipyards_parses_live_tariff_schema(db, snapshot):
+    seed_world(db, snapshot, tick=400, earth_orbit_achieved=True)
+    db.save_market_snapshot(
+        400,
+        "rfps",
+        {
+            "tick": 400,
+            "rfps": [],
+            "public_utilities": [
+                {
+                    "assembly_id": "asm-37117",
+                    "company_id": "co-36899",
+                    "node_id": "leo_return",
+                    "tariff": {"public_access": True, "shipyard_fee_per_t": 5500.0},
+                },
+                {
+                    "assembly_id": "asm-37670",
+                    "company_id": "co-36905",
+                    "node_id": "leo_return",
+                    "tariff": {"public_access": True, "shipyard_fee_per_t": 3500.0},
+                },
+                {
+                    "assembly_id": "asm-priv",
+                    "company_id": "co-other",
+                    "node_id": "leo_return",
+                    "tariff": {"public_access": False, "shipyard_fee_per_t": 100.0},
+                },
+            ],
+        },
+    )
+    yards = nb.discover_orbital_shipyards(db, build_world(db))
+    assert [y["assembly_id"] for y in yards] == ["asm-37670", "asm-37117"]
+    assert yards[0]["fee_per_t"] == pytest.approx(3500.0)
+
+
+def test_revenue_fleet_recovers_from_prior_tick_dedup_outbox_and_runs_phase_a2_kit_launch_and_deploy(db, snapshot, catalog):
+    snap = seed_world(
+        db,
+        snapshot,
+        tick=2189,
+        cash=3_800_000.0,
+        earth_orbit_achieved=True,
+        peering_configured=True,
+        pad_public=False,
+    )
+    pad_act = nb.earth_pad_tariff_plan("earth_jiuquan", public_access=True, launch_fee_usd=15_000.0, dish_peering_fee_usd=180.0)
+    prior_key = A.idempotency_key("revenue_fleet:earth_pad_tariff:earth_jiuquan", [pad_act], salt="attempt0")
+    # Prior-tick queued outbox entry (as left behind after a DB reset at tick 2189!)
+    db.outbox_put(prior_key, 2189, "publish earth pad tariff on earth_jiuquan", [pad_act], "queued")
+    snap["tick"] = 2500
+    snap["assemblies"] = {
+        "asm_starter_lifter_1": {
+            "assembly_id": "asm_starter_lifter_1",
+            "blueprint_id": "bp_starter_lifter_mk1",
+            "node_id": "leo_return",
+            "in_transit": False,
+        }
+    }
+    snap["payload_kits"] = {
+        "kit-yard-1": {"kit_id": "kit-yard-1", "label": "albion-leo-shipyard", "node_id": "earth_jiuquan", "mass_t": 11.05},
+    }
+    db.save_state_snapshot(2500, True, snap)
+    db.set_meta("mission:revenue_fleet", {
+        "step": "watching",
+        "attempt": 0,
+        "registered_blueprints": {},
+        "built_phase_a_kits": [
+            {"name": "albion-leo-fab", "label": "albion-leo-fab", "kit_id": "kit-fab-1"},
+            {"name": "albion-leo-shipyard", "label": "albion-leo-shipyard", "kit_id": "kit-yard-1"},
+        ],
+        "built_power_sats": [],
+        "built_compute_sats": [],
+        "built_zero_g_labs": [],
+        "reused_booster_builds": [],
+        "peering_configured": True,
+        "tariffed_assemblies": [],
+        "tariffed_pads": [],
+        "deployed_kits": [],
+        "shuttle_launches": [],
+        "credit_draws": [],
+        "history": [],
+    })
+
+    client = FakeClient()
+    gate = ApprovalGate(db)
+    gate.issue_grant(approver="navasini", scopes=("all",), max_usd=2_000_000.0, reason="Live blitz")
+    dx = Dispatcher(db, client, live=True, approval_gate=gate)
+    rev = RevenueFleetMission(NevBlitzConfig(enable_power_fleet=True, enable_compute_fleet=False), db, dx, catalog)
+
+    # 1. Recover past old-tick outbox earth_pad_tariff WITHOUT hanging or re-POSTing
+    out1 = rev.tick(build_world(db))
+    assert "idempotent outbox recovery" in out1
+    assert "earth_jiuquan" in rev.state["tariffed_pads"]
+    assert client.posts == []
+
+    # 2. Next tick starts Phase A2 Earth->LEO delivery: builds shuttle lifter on Earth!
+    out2 = rev.tick(build_world(db))
+    assert "albion-shuttle-lifter" in out2 and "queued" in out2
+    assert client.posts[-1][1][0]["kind"] == "build_assembly"
+    assert client.posts[-1][1][0]["node_id"] == "earth_jiuquan"
+    emit_receipt(db, 10, 2501, "Built albion-shuttle-lifter-1", created_id="asm-shuttle-1")
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    # Put shuttle lifter fueled + FSW-bound at earth_jiuquan -> next steps buy any deficit / refuel / launch!
+    from groundseg.twin.vehicle import VehicleModel
+    veh = VehicleModel.from_blueprint(snap["blueprints"]["bp_starter_lifter_mk1"])
+    full_tanks = veh.propellant_order(1.0)
+    snap["tick"] = 2502
+    snap["assemblies"]["asm-shuttle-1"] = {
+        "assembly_id": "asm-shuttle-1",
+        "blueprint_id": "bp_starter_lifter_mk1",
+        "node_id": "earth_jiuquan",
+        "in_transit": False,
+        **{f"fuel_{k}_t": v for k, v in full_tanks.items()},
+        "flight_programs": {
+            "ascent": "albion-ascent",
+            "booster_landing": "albion-booster",
+        },
+        "policy": {},
+        "utility_tariff": {},
+    }
+    snap["inventories"]["earth_jiuquan"] = {"refined_rare": 2.0, "silicon": 2.0, "lox": 500.0, "rp1": 200.0, "lh2": 40.0}
+    snap["company"]["inventories"] = dict(snap["inventories"])
+    snap["flight_software"] = {"albion-ascent": "albion-ascent", "albion-booster": "albion-booster"}
+    db.save_state_snapshot(2502, True, snap)
+
+    # Clear FSW upload & bind checks so shuttle launches directly with kits=['kit-yard-1'] + seed cargo!
+    from groundseg.fsw import registry
+    for pn in ("albion-ascent", "albion-booster"):
+        p = registry.get(pn)
+        registry.record(db, p)
+        registry.mark_uploaded(db, p.sha256, p.version_name, 2501)
+        snap["assemblies"]["asm-shuttle-1"]["flight_programs"][p.phase] = p.version_name
+    db.save_state_snapshot(2502, True, snap)
+    rev.cfg.allow_unqualified = True
+    out3 = rev.tick(build_world(db))
+    assert "queued" in out3
+    launch_act = client.posts[-1][1][0]
+    assert launch_act["kind"] == "launch_transit"
+    assert launch_act["destination_node"] == "leo_return"
+    assert launch_act["kits"] == ["kit-yard-1"]
+    assert launch_act["cargo"] == {"refined_rare": 0.7, "silicon": 1.3}
+    emit_receipt(db, 11, 2503, "Launched asm-shuttle-1 to leo_return")
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    # 3. Once shuttle arrives at leo_return (publishes depot utility tariff if excess fuel, then deploys kit-yard-1!)
+    snap["tick"] = 2505
+    snap["payload_kits"]["kit-yard-1"]["node_id"] = "leo_return"
+    snap["assemblies"]["asm-shuttle-1"]["node_id"] = "leo_return"
+    snap["assemblies"]["asm-shuttle-1"]["utility_tariff"] = {"public_access": True}
+    db.save_state_snapshot(2505, True, snap)
+    out4 = rev.tick(build_world(db))
+    assert "deploy off-Earth PayloadKit" in out4 and "queued" in out4
+    assert client.posts[-1][1][0] == {"kind": "deploy_kit", "kit_id": "kit-yard-1", "label": "albion-leo-shipyard"}
