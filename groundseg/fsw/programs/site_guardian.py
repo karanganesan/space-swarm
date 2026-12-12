@@ -55,7 +55,7 @@ def step_site(telem, mem):
             if heater > max_h:
                 heater = max_h
         loop = 0 if temp < 255.0 else (1 if temp < 300.0 else 3)
-    elif nuc < 10.0 and tl <= 5 and env_t < 210.0 and batt > 0.94 and temp < 342.0:
+    elif nuc < 10.0 and tl >= 1 and tl <= 5 and env_t < 175.0 and sun < 0.50 and batt > 0.94 and temp < 342.0:
         loop = 0
         sgen = telem.get("solar_gen_kw")
         if sgen != None:
