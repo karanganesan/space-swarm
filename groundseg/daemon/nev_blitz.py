@@ -1715,6 +1715,14 @@ class RevenueFleetMission:
 
             # Earth cash-buildable blueprint (zero off-Earth BOM, e.g. `albion_biopharma_lab`)
             bp_id = self._find_blueprint_id(w, bp_name)
+            if opt["category"] == "zero_g_manufacturing" and not bp_id:
+                # Reuse a verified name from before the version change, never
+                # the fabricator previously registered as a lab at t2933.
+                legacy_id = self._find_blueprint_id(w, "albion_biopharma_lab")
+                legacy = w.blueprints.get(legacy_id) or {}
+                if (legacy.get("frame") == opt_frame
+                        and sorted(legacy.get("modules") or []) == sorted(opt_modules)):
+                    bp_id = legacy_id
             if not bp_id:
                 meta = {
                     "tag": f"register_bp:{bp_name}",
@@ -1724,6 +1732,12 @@ class RevenueFleetMission:
                 }
                 return "act", (f"register blueprint {bp_name} ({opt['category']})", [opt["blueprint_action"]], 0.0, meta)
 
+            if opt["category"] == "zero_g_manufacturing":
+                actual = w.blueprints.get(bp_id) or {}
+                if ("shipyard_core" not in (actual.get("modules") or [])
+                        or sorted(actual["modules"]) != sorted(opt_modules)
+                        or actual.get("frame") != opt_frame):
+                    return "wait", f"verify shipyard_core lab design {bp_id} in a current snapshot"
             build_cost = float(opt["build_cost_usd"])
             spendable = max(0.0, cash - float(self.cfg.cash_floor_usd))
             if spendable + 1e-6 < build_cost:

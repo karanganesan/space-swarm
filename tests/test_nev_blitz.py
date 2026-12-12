@@ -1074,7 +1074,19 @@ def test_tollbooth_intel_mission_publishes_and_dedups_and_revenue_rotates_on_sat
     chosen = rev._select_next_revenue_option(build_world(db))
     assert chosen is not None
     assert chosen["category"] == "zero_g_manufacturing"
-    assert chosen["blueprint_name"] == "albion_biopharma_lab"
+    assert chosen["blueprint_name"] == "albion_biopharma_lab_v2"
+    assert "shipyard_core" in chosen["blueprint_action"]["modules"]
+    w = build_world(db)
+    w.score["earth_orbit_achieved"] = True
+    w.recovered_boosters = []
+    w.blueprints["old"] = {"name": "albion_biopharma_lab", "modules": ["fabricator"]}
+    rev.state["registered_blueprints"] = {"albion_biopharma_lab": "old"}
+    assert rev.plan(w)[1][1] == [chosen["blueprint_action"]]
+    w.blueprints["new"] = {"name": chosen["blueprint_name"], "frame": chosen["frame"], "modules": ["fabricator"]}
+    assert rev.plan(w)[0] == "wait"
+    w.blueprints["new"]["modules"] = chosen["modules"]
+    build = rev.plan(w)[1][1][0]
+    assert build["kind"] == "build_assembly" and build["packed"] and build["blueprint_id"] == "new"
 
 
 # --------------------------------------------------------------------------- 11. Orbital Tech-Tree (Phase A / Phase B / Failed Receipt Match)

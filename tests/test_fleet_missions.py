@@ -1159,3 +1159,37 @@ def test_fleet_scheduler_enforces_surface_launch_and_action_caps(db, snapshot):
     assert "rate_limited" in res["lo_prio"]
     assert not m_lo.is_halted and m_lo.state["attempt"] == 0
     assert sched2.remaining_budget(12)["actions"] == MAX_ACTIONS_PER_TICK - 40
+
+
+def test_fault_responder_observes_actual_bind_after_stale_snapshot(db, snapshot):
+    from groundseg.fsw import registry
+    snap = seed_world(db, snapshot, epoch=1, tick=20)
+    aid = "asm_starter_lifter_1"
+    snap["assemblies"][aid].update(
+        node_id="leo_return", has_fault=True, site_autonomy_program_id=None,
+        policy={"duty_cycle": 0.0, "enabled": False},
+    )
+    db.save_state_snapshot(20, True, snap)
+    prog = registry.get("albion-site-guardian")
+    summary = f"bound Edge Site Autonomy '{prog.version_name}' (edge-39156) to {aid} (0-lag local control active)"
+
+    def site_steps():
+        fr = FaultResponder(db, Dispatcher(db, None, live=False))
+        return [x["action"] for x in fr.diagnose(build_world(db)) if "site_autonomy" in x["action"]["kind"]]
+
+    emit_receipt(db, 1, 21, summary, ok=False)
+    emit_receipt(db, 2, 22, "queued " + summary)
+    emit_pulse(db, 3, 23)
+    assert {x["kind"] for x in site_steps()} == {"upload_site_autonomy", "bind_site_autonomy"}
+    emit_receipt(db, 4, 24, summary.replace(aid, aid + "0"))
+    emit_pulse(db, 5, 25)
+    assert site_steps() == [prog.bind_action(aid, "edge-39156")]
+    emit_receipt(db, 6, 26, summary)
+    emit_pulse(db, 7, 27)
+    assert not site_steps()
+    emit_pulse(db, 8, 40)
+    assert not site_steps()
+    # A new snapshot explicitly missing the binding supersedes the historical receipt.
+    snap["tick"] = 41
+    db.save_state_snapshot(41, True, snap)
+    assert site_steps()

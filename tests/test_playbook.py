@@ -86,6 +86,10 @@ def test_all_six_playbook_blueprints_validate_and_balance_power_thermal_and_mass
             assert bp["starter_lifter_compatible"] is True
 
     # Specific mass/spec checks matching PLAYBOOK.md & catalog.json
+    lab = bps["albion_biopharma_lab"]
+    assert lab["action"]["name"] == lab["name"] == "albion_biopharma_lab_v2"
+    assert lab["dry_mass_t"] == pytest.approx(12.25)
+    assert all(r["required_module"] in lab["modules"] for r in catalog["recipes"] if r["vibration_sensitive"])
     assert bps["albion_compute_sat"]["dry_mass_t"] == pytest.approx(10.1, abs=0.15)
     assert bps["albion_power_sat"]["dry_mass_t"] == pytest.approx(9.8, abs=0.1)
     assert bps["albion_return_capsule"]["action"]["kind"] == "design_parametric_vehicle"

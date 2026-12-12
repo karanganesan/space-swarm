@@ -15,6 +15,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -588,6 +589,35 @@ class FaultResponder:
             return True
         return w.node_inventory(asm.node_id).get("structural_parts", 0.0) > 0.0
 
+    def _confirmed_site_actions(self, w: WorldView, version: str) -> tuple[str | None, set[str]]:
+        """Pulses omit edge bindings. Overlay successful executions since the last snapshot.
+
+        Example receipt: bound Edge Site Autonomy 'NAME' (edge-39156) to ASM
+        (0-lag local control active). Do not confuse a queued uplink with a bind.
+        """
+        if w.stream_epoch is None or w.tick is None:
+            return None, set()
+        rows = self.db.conn.execute(
+            "SELECT summary FROM action_receipts WHERE stream_epoch=? AND ok=1 "
+            "AND tick>? AND tick<=? AND (summary LIKE 'bound Edge Site Autonomy %' "
+            "OR summary LIKE 'compiled & uploaded Edge Site Autonomy %') ORDER BY seq",
+            (w.stream_epoch, w.snapshot_tick if w.snapshot_tick is not None else -1, w.tick),
+        )
+        program_id, bound = None, set()
+        for (summary,) in rows:
+            found = re.fullmatch(
+                r"(bound|compiled & uploaded) Edge Site Autonomy '([^']+)' \((edge-[\w-]+)\)"
+                r"(?: to ([\w-]+)(?: \([^)]*\))?)?", summary,
+            )
+            if not found:
+                continue
+            verb, name, pid, aid = found.groups()
+            if name == version:
+                program_id = pid
+            if verb == "bound" and aid:
+                bound.add(aid)
+        return program_id, bound
+
     def diagnose(self, w: WorldView) -> list[dict[str, Any]]:
         """Return prioritized corrective items without mutating state."""
         findings: list[dict[str, Any]] = []
@@ -596,10 +626,12 @@ class FaultResponder:
         need_upload_site = False
         site_prog = None
         site_pid = None
+        confirmed_binds: set[str] = set()
 
         try:
             site_prog = registry.get(self.site_autonomy_program)
-            site_pid = registry.uploaded_id(self.db, site_prog)
+            observed_pid, confirmed_binds = self._confirmed_site_actions(w, site_prog.version_name)
+            site_pid = observed_pid or registry.uploaded_id(self.db, site_prog)
             if not site_pid and site_prog.version_name in json.dumps(w.site_autonomy_programs):
                 site_pid = site_prog.version_name
             elif not site_pid and self.site_autonomy_program in json.dumps(w.site_autonomy_programs):
@@ -683,15 +715,22 @@ class FaultResponder:
                 })
                 repaired_aids.add(aid)
 
+            # A more recent snapshot explicitly showing a missing binding, or a
+            # new epoch, supersedes a prior in-flight request. A successful
+            # receipt covers omissions in subsequent pulses and process restarts.
+            sent_bind = (self.state.get("sent_bind") or {}).get(aid) or {}
+            binding_in_flight = (
+                sent_bind.get("epoch") == w.stream_epoch and sent_bind.get("tick") is not None
+                and (w.snapshot_tick is None or sent_bind["tick"] >= w.snapshot_tick)
+            )
             # 4. Off-Earth industrial or faulted assembly missing site_autonomy_program_id
             bp = w.blueprints.get(asm.blueprint_id) if asm.blueprint_id else None
             if (
                 asm.node_id
                 and not self._is_earth(asm.node_id)
                 and not asm.site_autonomy_program_id
-                # Pulses never echo site_autonomy_program_id: a bind this responder
-                # already sent counts as applied (live t2931-2960 re-bound every 2 ticks).
-                and aid not in (self.state.get("sent_bind") or {})
+                and aid not in confirmed_binds
+                and not binding_in_flight
                 and (self._is_industrial(asm, bp) or asm.has_fault or asm.active_fault is not None)
                 and site_prog is not None
                 and (site_prog.qualified or self.allow_unqualified_autonomy)
@@ -755,7 +794,7 @@ class FaultResponder:
                 act = f["action"]
                 if act.get("kind") == "bind_site_autonomy":
                     self.state.setdefault("sent_bind", {})[f["assembly_id"]] = {
-                        "tick": now_t, "program_id": act.get("program_id")}
+                        "tick": now_t, "epoch": w.stream_epoch, "program_id": act.get("program_id")}
                 if act.get("kind") == "set_policy":
                     sent_policy = self.state.setdefault("sent_policy", {})
                     prior = (sent_policy.get(f["assembly_id"]) or {}).get("policy") or {}

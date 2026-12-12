@@ -196,9 +196,11 @@ def playbook_blueprints(
 
     # 3. Zero-G Biopharma / ZBLAN / Semiconductor Microgravity Lab (12.25 t <= 13.5 t).
     # The catalog requires shipyard_core for all three zero-G recipes; a fabricator cannot run them.
+    # The old name already resolves to a fabricator in the live blueprint registry.
+    # Keep the strategy key stable but never select that incompatible server design.
     bps["albion_biopharma_lab"] = _summarize_modular_bp(
         key="albion_biopharma_lab",
-        name="albion_biopharma_lab",
+        name="albion_biopharma_lab_v2",
         role="zero_g_manufacturing",
         frame="frame_orbital",
         modules=["shipyard_core", "solar_array", "radiator", "battery_bank", "cargo_bay"],
