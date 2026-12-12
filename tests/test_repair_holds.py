@@ -75,3 +75,60 @@ def test_rejected_bare_site_alias_never_shadows_versioned_guardian(db):
     assert site_actions()[0]["kind"] == "upload_site_autonomy"
     w.site_autonomy_programs["edge-3"]["sha256"] = p.sha256
     assert site_actions() == [p.bind_action("one", "edge-3")]
+
+def mixed_shortage(db):
+    db.record_epoch_reset(9, None, 0, 3700, "test")
+    db.ingest_packets(9, [
+        {"seq": seq, "tick": 3808, "kind": "action_receipt", "data": {
+            "tick": 3808, "ok": False,
+            "summary": f"off-Earth robotic repair at 'leo_return' requires {parts}t structural_parts "
+                       f"(have 0.41t) + {avionics}t avionics (have 0.08t)"}}
+        for seq, parts, avionics in [(1, "4.85", "0.14"), (2, "0.95", "0.17")]
+    ], "ws")
+
+
+def test_mixed_repair_rejection_needs_an_entire_bill(db):
+    mixed_shortage(db)
+    w = world()
+    assert repairs(db, w) == {"two", "pad"}
+    w.snapshot_tick = 3809
+    inv = w.inventories["leo_return"]
+    inv.update(structural_parts=1.0, avionics=0.15)
+    assert "one" not in repairs(db, w)  # covers only the separate minima
+    inv.update(avionics=0.18)
+    assert "one" in repairs(db, w)
+    inv.update(structural_parts=0.5, avionics=0.5)
+    assert "one" not in repairs(db, w)
+
+
+def test_repair_does_not_reuse_filled_or_sold_inventory(db):
+    mixed_shortage(db)
+    w = world()
+    for i, (key, amount, ours, ok) in enumerate([
+        ("structural_parts", 1.0, True, False), ("avionics", .1, True, True),
+        ("avionics", .1, False, False), ("avionics", .2, True, True),
+    ], 3):
+        db.ingest_packets(9, [{"seq": i, "tick": 3809, "kind": "order_fill",
+                               "data": {"buyer_id": "ours" if ours else "other",
+                                        "seller_id": "other" if ours else "ours",
+                                        "quantity": amount, "node_id": "leo_return", "commodity": key}}], "ws")
+        assert ("one" in repairs(db, w)) == ok
+    db.ingest_packets(9, [{"seq": 7, "tick": 3810, "kind": "action_receipt", "data": {
+        "ok": True, "tick": 3810, "summary":
+        "robotic repair restored one to 80% (+25%, 15.0 kWh, 0.95t parts, 0.17t avionics)"}}], "ws")
+    assert "one" not in repairs(db, w)
+
+
+def test_one_repair_per_node_revenue_before_spent_stages(db):
+    w = world()
+    w.assemblies["one"].label = "albion-heavy-leo-1"
+    w.assemblies["solar"] = replace(w.assemblies["one"], assembly_id="solar",
+                                    label="albion-sbs-2", health=.62)
+    assert repairs(db, w) == {"solar", "two", "pad"}
+    w.assemblies["compute"] = replace(w.assemblies["one"], assembly_id="compute",
+                                      blueprint_id="cluster", label="unrelated", health=.37)
+    w.blueprints["cluster"] = {"modules": ["compute_cluster"]}
+    assert repairs(db, w) == {"compute", "two", "pad"}
+    w.assemblies["compute"].health = .04
+    w.assemblies["compute"].has_fault = True
+    assert repairs(db, w) == {"solar", "two", "pad"}

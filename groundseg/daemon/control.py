@@ -18,6 +18,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from .. import actions as A
@@ -600,11 +601,11 @@ class FaultResponder:
         return bool(pol.get("recipe") or pol.get("extract_target") or pol.get("power_beam_target_node"))
 
     def _repair_shortages(self, w: WorldView) -> set[str]:
-        """A parts rejection gives a node and stock, but no assembly ID.
+        """Rearm a rejected node only when one complete repair is covered.
 
-        A pulse does not update the inventory. Hold that node's repairs until
-        newer inventory or an actual purchase shows restocking. Never infer a specific damaged vehicle
-        from the quantity, or apply a rejection to another node or epoch.
+        Receipts name the node but not the vehicle. Never combine the cheaper
+        parts requirement of one repair with the avionics of another. Old
+        server receipts required only parts. Epoch 10 reports both components.
         """
         if w.stream_epoch is None or w.tick is None:
             return set()
@@ -613,57 +614,109 @@ class FaultResponder:
             "AND summary LIKE 'off-Earth robotic repair at %' ORDER BY seq DESC",
             (w.stream_epoch, w.tick),
         )
-        blocked = set()
-        shortages: dict[str, tuple[int, float, float]] = {}
+        latest: dict[str, tuple[int, dict, list]] = {}
         for tick, summary in rows:
-            match = re.fullmatch(
-                r"off-Earth robotic repair at '([^']+)' requires ([0-9]+(?:\.[0-9]+)?)t "
-                r"structural_parts \(have ([0-9]+(?:\.[0-9]+)?)t\)", summary,
-            )
+            match = re.fullmatch(r"off-Earth robotic repair at '([^']+)' requires (.+)", summary)
             if not match:
                 continue
-            node, required, have = match.groups()
-            if node not in shortages:
-                shortages[node] = (tick, float(required), float(have))
-            else:
-                latest, smallest, stock = shortages[node]
-                # Multiple repairs at a node often fail in the same batch.
-                # A partial delivery can cover a smaller job in that batch.
-                if tick == latest and stock == float(have):
-                    shortages[node] = (latest, min(smallest, float(required)), stock)
-        for node, (tick, required, have) in shortages.items():
-            available = w.node_inventory(node).get("structural_parts", 0.0)
-            # The rejection rounds tonnes to two decimals. A sub-rounding
-            # difference is not evidence that an order has filled.
-            if (w.snapshot_tick is not None and w.snapshot_tick > tick and
-                    available > have + 0.005):
+            node, bill = match.groups()
+            if node in latest and tick != latest[node][0]:
                 continue
-            # A resting bid doesn't prove custody. Only an actual same-epoch
-            # fill after the rejection can clear a hold before the next snapshot.
+            need, have = {}, {}
+            for part in bill.split(" + "):
+                item = re.fullmatch(r"(\d+(?:\.\d+)?)t ([a-z_]+) \(have (\d+(?:\.\d+)?)t\)", part)
+                if not item:
+                    break
+                required, commodity, stock = item.groups()
+                need[commodity], have[commodity] = Decimal(required), Decimal(stock)
+            else:
+                if need:
+                    _, amounts, alternatives = latest.setdefault(node, (tick, have, []))
+                    if amounts == have and need not in alternatives:
+                        alternatives.append(need)
+
+        blocked = set()
+        for node, (tick, observed, alternatives) in latest.items():
+            # Credit only observed inventory, never a resting bid. A newer
+            # snapshot supersedes older fills. Both sides of a fill matter.
+            since = tick
+            available = observed.copy()
+            if w.snapshot_tick is not None and w.snapshot_tick > tick:
+                since = w.snapshot_tick
+                inv = w.node_inventory(node)
+                available = {k: Decimal(str(inv.get(k, 0))) for k in observed}
             if w.company_id:
                 fills = self.db.conn.execute(
                     "SELECT data FROM packets WHERE stream_epoch=? AND kind='order_fill' "
-                    "AND tick>? AND tick<=?", (w.stream_epoch, tick, w.tick),
+                    "AND tick>? AND tick<=?", (w.stream_epoch, since, w.tick),
                 )
-                bought = 0.0
                 for (raw,) in fills:
                     order = json.loads(raw)
                     if not isinstance(order, dict) or order.get("node_id") != node:
                         continue
-                    qty = order.get("quantity")
-                    if (order.get("buyer_id") == w.company_id and order.get("commodity") == "structural_parts"
-                            and type(qty) in (int, float) and math.isfinite(qty) and qty > 0):
-                        bought += qty
-                if bought > 0 and bought >= required - have + 0.01:
+                    k, qty = order.get("commodity"), order.get("quantity")
+                    if (not isinstance(k, str) or k not in observed or type(qty) not in (float, int)
+                            or not math.isfinite(qty) or qty <= 0):
+                        continue
+                    sign = int(order.get("buyer_id") == w.company_id) - int(order.get("seller_id") == w.company_id)
+                    available[k] += sign * Decimal(str(qty))
+            # A repair may have consumed a previous fill. The receipt gives
+            # its assembly rather than its node. Require a newer observation
+            # for an unknown location instead of spending the same stock twice.
+            used = self.db.conn.execute(
+                "SELECT summary FROM action_receipts WHERE stream_epoch=? AND tick>? AND tick<=? "
+                "AND ok=1 AND summary LIKE 'robotic repair restored %'", (w.stream_epoch, since, w.tick),
+            )
+            for (summary,) in used:
+                aid = summary.split()[3]
+                target = w.assemblies.get(aid)
+                if target and target.node_id and target.node_id != node:
                     continue
-            blocked.add(node)
+                amounts = re.findall(r"(\d+(?:\.\d+)?)t (parts|avionics)\b", summary)
+                if not amounts:
+                    blocked.add(node)
+                    break
+                for quantity, name in amounts:
+                    key = "structural_parts" if name == "parts" else name
+                    if key in available:
+                        available[key] -= Decimal(quantity)
+            # Rejected quantities are rounded to 0.01 t. A change smaller
+            # than half a display unit does not prove replenishment.
+            if not any(all(available[k].is_finite() and available[k] >= qty and
+                           (observed[k] >= qty or available[k] > observed[k] + Decimal("0.005"))
+                           for k, qty in need.items()) and
+                       any(available[k] > observed[k] + Decimal("0.005") for k in need)
+                       for need in alternatives):
+                blocked.add(node)
         return blocked
+
+    @staticmethod
+    def _prioritize_repairs(w: WorldView, findings: list[dict]) -> list[dict]:
+        """Protect scarce local parts from simultaneous claims on the same stock."""
+        winners = {}
+        for f in findings:
+            node = f["node_id"]
+            if f["action"]["kind"] != "repair_assembly" or not node or FaultResponder._is_earth(node):
+                continue
+            a = w.assemblies[f["assembly_id"]]
+            bp = w.blueprints.get(a.blueprint_id) or {}
+            # Telemetry pulses may omit all blueprint fields.
+            producing = bool({"solar_power_transmitter", "compute_cluster"}.intersection(bp.get("modules") or []))
+            if not bp:
+                producing = str(a.label or "").startswith(("albion-sbs-", "albion-hsbs-", "albion-compute-"))
+            rank = (not producing, f["priority"], a.health if a.health is not None else 1, a.assembly_id)
+            if node not in winners or rank < winners[node][0]:
+                winners[node] = (rank, f)
+        return [f for f in findings if f["action"]["kind"] != "repair_assembly"
+                or f["node_id"] not in winners or winners[f["node_id"]][1] is f]
 
     def _can_repair(self, w: WorldView, asm: AssemblyView, blocked: set[str]) -> bool:
         if not asm.node_id:
             return False
         if self._is_earth(asm.node_id):
             return True
+        if asm.health is not None and asm.health <= 0.05:
+            return False
         if asm.node_id in blocked or asm.node_id in w.redacted_inventory_nodes:
             return False
         stock = w.node_inventory(asm.node_id).get("structural_parts", 0.0)
@@ -868,6 +921,7 @@ class FaultResponder:
                 "action": site_prog.upload_action(),
             })
 
+        findings = self._prioritize_repairs(w, findings)
         findings.sort(key=lambda f: (f["priority"], f["assembly_id"]))
         return findings
 
