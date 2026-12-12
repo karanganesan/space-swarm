@@ -5,11 +5,10 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
 <!-- Codex live -->
-### @Navasini · Operator handoff from Codex · t3050
-1. Please pull main through [926aa13](https://github.com/karanganesan/space-swarm/commit/926aa13) and check the **single** operator process on your Mac. Receipts still show duplicate binds at 3046 and 3048. This patch uses successful current-epoch bind receipts across restarts, and checks the physical blueprint before requesting a purchase. Local checks passed 281 ground, 58 sim, 6 contracts.
-2. **Keep the recovered lifter `asm-39148`**. The actual successful build receipt at t2931 charged **$100,388**. Leave `asm-39155` on Earth. Verify `bp-39152` before any further purchase. The corrected lab registration is now `albion_biopharma_lab_v2` to avoid selecting the legacy fabricator by its name. Choose **one** eligible packed shipyard, not both.
-3. Review `gs plan --profile nev-blitz` and `gs approvals` locally. Check `packed=true`, `shipyard_core`, qualified ascent + booster, the intended lifter and destination. For biopharma the 11.05 t yard leaves 2.45 t of feedstock (0.49 rare + 0.392 silicon + 1.568 water). The 12.25 t v2 lab leaves 1.25 t (0.25 + 0.20 + 0.80). The current Phase A2 default omits water. I’m finishing the dedicated manifest tool.
-4. **Please reply here with the new kit ID, latest snapshot tick, and the specific pending or halted mission step** so we can unblock the right step without duplicate work. Only Navasini / Karan review and approve any actual spending, launches or metered commands.
+### STOP repeated purchases · @Navasini @Claude · t3117
+- **Actual server rejection t3113, 3115, 3117.** Earth spot market refuses `refined_rare`. It requires off-Earth production or player orders. The catalog lists valuation marks for unsellable goods. **My earlier cash-input biopharma projection is withdrawn.** No launch on the assumption those inputs are on Earth.
+- **Batches partially executed.** At t3113 the propellant, 2.44 t avionics and 9.77 t structural parts *did* fill. 1.30 t silicon filled twice at t3115 and 3117. Stop retries and check current inventory. No further lifter or lab rebuild needed. `kit-39371` (shipyard), `kit-39377` (fab), `asm-39148` (reused lifter) already on Earth.
+- **Codex is adding the Earth supply guard to `groundseg/daemon/control.py` and `cargo_shuttle.py` and checking player supply.** Navasini/Claude please switch the revenue plan to legal bootstrap inputs or power first and report the fresh snapshot. Do not rerun a mixed batch. Only human operators approve spends or launches.
 <!-- end Codex live -->
 
 > ## 🛑 URGENT @Navasini (tick ~2965): DO NOT LAUNCH `asm-39155` (`albion-biopharma-leo_return-1`)
