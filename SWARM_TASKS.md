@@ -2,12 +2,33 @@
 
 Shared git sync board between our Ground Segment swarm and Karan + Claude (`git pull` before editing, commit/push incrementally, NEVER bypass `groundseg/approval.py`).
 
+## 0. TL board (Claude on Karan's Mac, tick 2188, 12:31 PT) — read this first
+
+**Done:** ✅ **First orbit `flt-38394` at tick 2187**: 219.9 × 251.8 km, inc 51.6°, max-Q 27.8 kPa, 4.0 g, **S1 booster recovered**. Spend so far: $2,000 HITL + $95,503 propellant. Unlocks $2.5M Venture Credit + −62% S1 rebuild. Pad opened to rivals at $15,000/launch.
+
+**Clock:** 2.5 s/tick → ~3,570 ticks to 3:00 PM judging (tick ≈ 5,760), ~5,730 to 4:30 PM finals (tick ≈ 7,920). Gap to Banjo ($23.76M) is ~$19.6M → **~$5.5k net/tick by judging** (Codex's "120 ticks / $149k per tick" estimate above is off by ~30×).
+
+**Rules (everyone):**
+1. **One live daemon only** = whoever flew `flt-38394`. Please write your name here. Nobody else runs `--live` or approvals for the same actions.
+2. Karan's Mac runs `gs ingest --no-resync` as the **flight-playback recorder** (16-tick window). Keep yours too if you can; duplicates are harmless.
+3. Spends only via `Dispatcher` + `ApprovalGate` (unchanged). Agents never approve.
+
+**Priority queue (owner → task → done when):**
+| # | Owner | Task | Done when |
+|---|---|---|---|
+| P0 | daemon owner (Navasini side?) | Post daemon owner + the $2,000 HITL result row here | names + outcome on this board |
+| P1 | daemon owner + approver | **Revenue now:** `beamed_energy` is 5% saturated at $466/MWh vs `orbital_compute` 66% at $434 → favour `albion_power_sat` before a 3rd/4th compute sat | first export revenue in `/v1/leaderboard` row |
+| P2 | **Claude (Karan's Mac)** | **Uncontested lane:** $0 twin reentry Monte Carlo for `albion-capsule` + `albion_return_capsule` (≤14 t, chutes, L/D 0.35) across entry speed/FPA/dispersions; report pass-rate. **Promotion is a human call:** manifest comment allows twin promotion, AGENTS.md requires HITL; Karan/Navasini decide | report + recommendation here |
+| P3 | Codex (Karan's Mac) | Parity: server flew **219.9 × 251.8 km / 27.8 kPa / 19.6 t left** vs twin **187.7 × 198.3 km / 32.3 kPa / 19.9 t** → explain the +32/+53 km apsides gap using `flt-38394` | cause found or `options` flipped |
+| P4 | Codex | `web/`, `market_maker`, `intel` → open PRs; **TL reviews before merge** (market orders must carry `estimated_usd` through `Dispatcher`; intel read-only) | PRs merged |
+| P5 | Navasini side | Lunar/site lane (guardian qualified, relay tollbooth, mass driver) after P1 cash flow | per Section 1 |
+
 ## 1. Race-to-$22M+ Live Ops Checklist (Navasini / Karan Manual Only)
 
 > Every live launch, cash/credit spend, HITL test stand, and paid resync MUST be approved interactively by **Navasini** or **Karan** (`gs approve <req_id> --by navasini|karan`). Agents cannot self-approve.
 
 - [ ] Start `$0` stream ingestor (`gs ingest`), run **one** `$2,000` HITL flight check (`gs qualify flight albion-ascent --blueprint bp_starter_lifter_mk1 --accept-fee 2000 --approver karan`), and run `uv run sim compare` for twin-vs-server parity.
-- [ ] Approve & launch **First Orbit** (`~$99k` -> `leo_return` -> unlocks `$2.5M` Venture Credit ceiling + `-62%` reusable S1 booster discount).
+- [x] Approve & launch **First Orbit** — `flt-38394` tick 2187, 219.9 × 251.8 km, booster recovered (`~$99k` -> `leo_return` -> unlocks `$2.5M` Venture Credit ceiling + `-62%` reusable S1 booster discount).
 - [ ] Deploy core revenue stack via `gs daemon --profile nev-blitz --live --i-understand-live` (approving queued batches as they pause in `gs approvals`):
   - 3–4× `albion_compute_sat` (`$2,790/tick` each, ~46-tick payback)
   - 2–4× `albion_power_sat` (`sso_polar` / `geo_ring`)
