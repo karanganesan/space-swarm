@@ -592,6 +592,9 @@ def rehearse_cargo(catalog=None):
         }
     for name in ("albion-ascent", "albion-booster"):
         prog = registry.get(name)
+        if not prog.qualified:
+            return {"dry_run": True, "assumed_arrivals": False, "trips": [], "verdict": "wait",
+                    "reason": f"{prog.version_name} needs human-reviewed qualification"}
         world.flight_software[name] = {"name": prog.version_name, "phase": prog.phase}
     trips = []
     sequence = []

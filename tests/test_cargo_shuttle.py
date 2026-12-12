@@ -1,5 +1,6 @@
 """Offline logistics only. No game client, operational log, live grant or manifest writes."""
 
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -117,7 +118,29 @@ def capsule(w, cat):
     return asm
 
 
-def test_dry_rehearsal_conserves_inventory_and_prioritizes_shipyard(cat):
+@pytest.fixture
+def reviewed_pair(monkeypatch):
+    """Only the logistics fixtures model a reviewed pair. Keep the actual registry untouched."""
+    lookup = registry.get
+    def fixture_program(name):
+        p = lookup(name)
+        return replace(p, qualified=True) if p.name in ("albion-ascent", "albion-booster") else p
+    monkeypatch.setattr(registry, "get", fixture_program)
+
+
+def test_unreviewed_booster_blocks_rehearsal_and_dispatch(db, cat, world, monkeypatch):
+    lookup = registry.get
+    monkeypatch.setattr(registry, "get", lambda n: replace(lookup(n), qualified=False)
+                        if n == "albion-booster" else lookup(n))
+    lifter(world)
+    preview = mission(db, cat, live=True).preview(world)
+    for plan in (preview, rehearse_cargo(cat)):
+        assert plan["verdict"] == "wait" and "qualification" in plan["reason"]
+        assert not plan.get("trips") and not plan.get("actions")
+    assert not db.conn.execute("select count(*) from outbox").fetchone()[0]
+
+
+def test_dry_rehearsal_conserves_inventory_and_prioritizes_shipyard(cat, reviewed_pair):
     result = rehearse_cargo(cat)
     assert result["dry_run"] and result["assumed_arrivals"]
     assert result["supplied_t"] == {"refined_rare": 3, "silicon": 2.4, "water_ice": 9.6}
@@ -128,7 +151,7 @@ def test_dry_rehearsal_conserves_inventory_and_prioritizes_shipyard(cat):
     assert result["illustrative_return_t"] == 5.5 and result["illustrative_return_total_t"] == 13.715
 
 
-def test_exact_manifest(db, cat, world):
+def test_exact_manifest(db, cat, world, reviewed_pair):
     lifter(world)
     world.inventories[HOME] = {"items": biopharma_targets(cat)}
     m = mission(db, cat, targets_t=biopharma_targets(cat))
@@ -234,7 +257,7 @@ def test_cash_floor_and_real_approval_gate(db, cat, world):
     assert "epoch changed" in m.tick(world)
 
 
-def test_launch_needs_human_and_revalidates_before_retry(db, cat, world):
+def test_launch_needs_human_and_revalidates_before_retry(db, cat, world, reviewed_pair):
     lifter(world)
     m = mission(db, cat, live=True)
     assert m.tick(world) == "outbound: awaiting_approval"
@@ -323,7 +346,7 @@ def test_outbound_confirmation_persists_across_restart(db, cat, world):
     assert mission(db, cat, live=True).state["outbound"] == 1
 
 
-def test_targets_are_explicit_and_sized_to_current_stock(db, cat, world):
+def test_targets_are_explicit_and_sized_to_current_stock(db, cat, world, reviewed_pair):
     world.payload_kits.clear()
     assert mission(db, cat).plan(world)[0] == "wait"
     world.inventories[LEO] = {"avionics": 1.2, "structural_parts": 3}

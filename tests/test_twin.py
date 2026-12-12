@@ -1,4 +1,5 @@
 """Local flight simulator (twin) and $0 rehearsal tests."""
+import json
 import random
 from dataclasses import replace
 
@@ -98,17 +99,25 @@ def test_with_constants_rewrites_tuning_values():
         with_constants(asc, NOT_A_CONSTANT=1.0)
 
 
-def test_qualification_is_sha_locked():
-    for p in registry.load_manifest():
-        if p.name in ("albion-ascent", "albion-booster"):
-            assert p.qualified, f"{p.name} should be qualified (run `gs qualify`)"
-    # an edited source no longer matches the recorded sha
-    p = registry.get("albion-ascent")
-    assert registry.hashlib.sha256((p.source + "\n# edit").encode()).hexdigest() != p.sha256
+def test_qualification_is_sha_locked(tmp_path):
+    manifest = json.loads(registry.MANIFEST.read_text())
+    for record in manifest["programs"]:
+        if record["name"] in ("albion-ascent", "albion-booster"):
+            p = registry.get(record["name"])
+            assert p.qualified == (record["qualified"] and p.sha256 == record["qualified_sha256"])
+            changed = tmp_path / p.path.name
+            changed.write_text(p.source + "\n# local edit\n")
+            record["file"] = str(changed)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    assert registry.get("albion-ascent").qualified
+    for name in ("albion-ascent", "albion-booster"):
+        assert not registry.get(name, path).qualified
 
 
 def test_full_rehearsal_reaches_orbit_at_zero_cost(db, snapshot, catalog):
-    r = rehearse_first_orbit(db, snapshot, catalog)
+    # This test runs the candidate through an in-memory SimServer before qualification.
+    r = rehearse_first_orbit(db, snapshot, catalog, allow_unqualified=True)
     assert r["final_step"] == "done" and r["halted"] is None
     assert r["flight"]["outcome"] == "success" and r["flight"]["booster_recovered"] is True
     assert 90_000 < r["sim_cash_spent_usd"] < 110_000

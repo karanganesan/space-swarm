@@ -144,8 +144,9 @@ def step(telem, mem):
         if eng * f1 * s_est / m - g < 2.0 and eng < n:
             eng = n
         a1 = f1 * max(0.8, s_est) / m - g
-        # Step down to 1 engine only once 1 engine alone can safely stop within 55% of remaining alt
-        if a1 > 0.4 and vs * vs / (2.0 * a1) < 0.55 * max(alt, 0.1) and vs < 25.0:
+        # The game samples the end of each 0.5 s step. Near contact, switching back
+        # to three engines can put all three below the throttle floor for a whole step.
+        if a1 > 0.4 and vs < 25.0 and (vs * vs / (2.0 * a1) < 0.55 * max(alt, 0.1) or (alt < 1.5 and vs < 3.0)):
             eng = 1
         a_thr_max = max(0.5, eng * f1 / m)
         a_net = max(0.3, a_thr_max * s_est - g)

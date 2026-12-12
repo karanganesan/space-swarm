@@ -90,9 +90,14 @@ def step_site(telem, mem):
     c_prev = mem.get("c") or 0.0
     if cryo > c_prev + 10.0:
         cryo = c_prev + 10.0
-    if temp > 315.0:
-        cryo = cryo * clamp((345.0 - temp) / 30.0, 0.0, 1.0)
-    if batt < 0.2 and cryo > 5.0:
+    # A fully charged 60 kWh launcher still cannot sustain the cooler. Keep
+    # pressure relief independent and reset the ramp whenever the bus trips.
+    remaining = telem.get("battery_kwh")
+    if remaining == None and (telem.get("battery_cap_kwh") or 0.0) > 0.0:
+        remaining = batt * telem.get("battery_cap_kwh")
+    if temp >= 310.0 or (remaining != None and remaining < 120.0):
+        cryo = 0.0
+    elif batt < 0.2 and cryo > 5.0:
         cryo = 5.0
     mem["c"] = cryo
     cmd["cryocooler_kw"] = cryo

@@ -77,3 +77,19 @@ sqlite3 -readonly data/groundseg.sqlite3 "SELECT id,tick,assembly_id,from_node,t
 ```
 
 Replace the `--json FILE` argument above with `--db data/groundseg.sqlite3 --hitl-id 7` or `--db data/groundseg.sqlite3 --flight-id flt-0089`, substituting the exact row ID you verified. The checker opens SQLite read-only. For live playback, match actual weather, fuel, destination and both bound versions before drawing conclusions.
+
+## Loaded flight and the booster contact step
+
+The second ascent (`flt-39847`, t3390) carried 13.05 t by initial mass difference. The same ascending solver with 124.734°, 220 km and 6.22 m/s aligned all 38 samples. Fitting from the first two rows gave multipliers 1.0147713471242847, 1.0076075389512105 and −0.727054455650985. Max observed altitude and downrange residuals were below 1 mm. This remains a fit to early telemetry.
+
+Run the game-specific recovery sweep offline from the repository root.
+
+```sh
+uv run --project sim --locked python -m simtwin.recovery --payload 0 5 10.35 12.79 13.05 13.5 --seeds 100 --jobs 4
+```
+
+The [recovery model](src/simtwin/recovery.py) uses separate density and thrust factors for the booster, inferred from atmospheric Q, Mach and the first powered sample in a replay. The measured recovery wind term was zero. The synthetic sweep samples independent stage multipliers and six shear settings, using seeds 804–903. It evaluates speed at the end of the 0.5 s game step. A continuous contact-time interpolation in the older simulator hid the failure.
+
+- At t2187 the separation-to-contact replay reproduces 1.362285 m/s and 535.890 km downrange.
+- At t3390 the historical program deviates between 291.5 and 296 s of recovery. A continuous run is **not** a faithful reproduction of this failure. Starting from the measured landing state at 296 s or 306 s, the final command is at 0.123 m altitude. Zero thrust over that step reproduces 6.352189 m/s. Holding one engine in the low-speed terminal regime gives 1.193146 m/s in the game model.
+- In the paired trials, version `3b039210` recovered 345/600. Candidate `50536ad4` recovered 600/600 downrange, with worst end-step speed below 1.402 m/s. These trials establish neither live qualification nor a guarantee for another launch. The [regression points](tests/test_recovery.py) also check the 3.5 m/s outcome, pressure inputs, depletion and both landing corridors.
