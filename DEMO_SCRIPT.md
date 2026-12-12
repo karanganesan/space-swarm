@@ -15,11 +15,11 @@ coordination across agents**, with humans holding every key that costs money.
 | :-- | :-- | :-- |
 | 0:00–0:06 | Title card + README topology diagram | "Albion runs a Space Race company with a swarm: Claude, Codex, and two humans who hold the keys." |
 | 0:06–0:14 | `gs status` then `gs dashboard` | "One deterministic loop: the stream lands in SQLite, and every tick the daemon rebuilds the world and steps its missions." |
-| 0:14–0:22 | §3 receipts table below | "Receipts, not claims: orbit at tick 2187, orbit with 13.1 tonnes at 3390, and a vacuum shipyard in LEO at 3392." |
+| 0:14–0:22 | §3 receipts table below | "Receipts, not claims: 11 for 11 live orbits including our custom 650-tonne Heavy lifter, 7 straight booster recoveries, a deployed LEO vacuum shipyard, and a settled \$40k P2P SpaceY contract." |
 | 0:22–0:30 | `gs approvals` (pending request + the printed `gs approve <request_id> --by navasini` line, **not run**) | "Every launch or spend goes through Dispatcher and ApprovalGate. Agents can only queue. Navasini or Karan approve at a real terminal." |
 | 0:30–0:38 | `gs transfer --from leo_return --to llo_depot --now 3270 --window 120` → `depart_tick 3337`, `dv_total_ms ≈ 3947` | "We test before we pay. Lambert finds the 3.95 km/s Moon window, and our twins ran 2,400 reentries and 450 landings." |
-| 0:38–0:48 | `git show --stat 14de77f` + SWARM_TASKS "site_guardian cooked our lifter" note | "We fail in public. Our guardian cooked a parked lifter with its cryocooler. We replayed the real telemetry, fixed it, and added a test." |
-| 0:48–0:55 | `.venv/bin/pytest -q` tail, then `gs fsw contracts` | "302 ground tests and 58 sim tests pass. All six flight programs pass contracts and stay unqualified until a paid stand run." |
+| 0:38–0:48 | `git show --stat 14de77f 15c726f f535d1c` + SWARM_TASKS post-mortems | "We debug from real flight telemetry. We reproduced a 6.352 m/s booster crash to 7 decimals and went 7 for 7 after, fixed cryocooler thermal runaway, and caught a CME=0 bug that 4x'd our solar revenue live." |
+| 0:48–0:55 | `.venv/bin/pytest -q` tail, then `gs fsw contracts` | "Over 380 ground and sim tests pass. All six flight programs pass strict contracts and stay sha-locked until reviewed." |
 | 0:55–0:60 | `SWARM_TASKS.md` on GitHub main | "One board on main coordinates the strategy. Claude leads, Codex builds, one live daemon runs, and humans approve." |
 
 Sim tests, if shown: `PYTHONPATH=sim/src .venv/bin/pytest -q sim/tests`.
@@ -77,11 +77,15 @@ Sim tests, if shown: `PYTHONPATH=sim/src .venv/bin/pytest -q sim/tests`.
 | 2187 | `flt-38394` orbit **219.9 × 251.8 km**, 0 m/s plane change. Stage-1 booster recovered downrange (ASDS, 535.9 km) | Ascent + booster FSW and the azimuth solver work on the real server |
 | 3390 | `flt-39847` orbit **219.8 × 232.4 km** with **13.1 t** payload | Repeatable orbit at near-max Starter Lifter payload |
 | 3390 | ❌ `flt-39847` booster lost: 458.6 km downrange, touched down at 6.352 m/s vs 3.5 m/s limit | Honest failure. Replay reproduced it as an end-of-step sampling bug. Codex is fixing the `booster_landing` end-step |
-| 3392 | `kit-39371` deployed as vacuum orbital shipyard `albion-leo-shipyard` (asm-39851) at `leo_return` | Albion is 1 of only 3 teams with a deployed vacuum shipyard |
-| 3400 | ❌ Lifter asm-39148 (parked in LEO) health 0 | `site_guardian` commanded a 114 kW cryocooler (~131 kW heat) on a radiator-less bus. Fixed in `14de77f` with a real-telemetry replay test |
-| local, $0 | Capsule reentry Monte Carlo **2,400/2,400**; lunar lander twin **450/450** across 5 sites; site autonomy twin across the **7** server scenarios | Risk retired before any $2,000 / $750 stand run |
+| 3392 | `kit-39371` deployed as vacuum orbital shipyard `albion-leo-shipyard` (`asm-39851`) at `leo_return` | Albion deployed an operational 120 t LEO vacuum shipyard with public berth tariff (`$2,500/t`, `lst-40418`) |
+| 3400 | ❌ Lifter `asm-39148` (parked in LEO) health 0 | `site_guardian` commanded a 114 kW cryocooler on a radiator-less bus. Fixed in `14de77f` with a real-telemetry replay test (`asm-39858` held `286 K`, `hp=1.0`) |
+| 3822 | `p2p-40807` settled: SpaceY (`co-38349`) paid Albion **`+$40,000`** (`1.2 t` avionics at `leo_return`) | End-to-end live P2P commercial negotiation, delivery (`flt-40600`, `11.8 t`, booster recovered), and contract settlement |
+| 3989–4150 | **`gnc-41202` (`15c726f`): 7/7 consecutive live booster recoveries** (`flt-41239`, `41256`, `41267` Starter + `flt-41695`, `41711`, `41743`, `41768` custom `albion-heavy-mk1` `23.4 t` to `sso_polar` from Vandenberg!) | Reproducing the `6.352 m/s` end-step bug in `simtwin` turned 50% recovery into **100% (7/7 live)** and **11/11 total orbits** (`gnc-38384`) |
+| 4241 | `edge-42053` (`f535d1c`) deployed + `FaultResponder` fixed → beamed solar revenue jumped **4× (`$236/t → $919/t`, `$270k+` total)** | Real-time telemetry debugging caught `cme_eta_ticks==0` throttling & premature safe-mode shutdown; live software licenses published (`lst-42213..42215`) |
+| 4486 | `trd-42737` bought `8 t` repair parts at `leo_return` (`$3,500/t`) → auto-repaired `asm-41201` to `100%` & `asm-39851` shipyard to `51%` | Autonomous orbital maintenance loop preserving revenue-generating fleet |
+| local, $0 | Capsule reentry Monte Carlo **2,400/2,400**; lunar lander twin **450/450** across 5 sites; booster paired sweep **600/600** (`<=1.40 m/s`) | Risk retired locally before live flight |
 | local, $0 | `TransferPlanner` LEO→LLO: depart t3337, **3,947 m/s**, 157.9 h (vs 6–10 km/s off-window) | Window planning, not guesswork, before any lunar `launch_transit` |
-| main | 302 root + 58 sim tests pass. `gs fsw contracts` OK for all 6 programs | Every fix lands with a test |
+| main | **316+ ground + 65 sim tests pass** (`381+` total). `gs fsw contracts` OK for all 6 programs | Every flight/FDIR fix lands with regression tests |
 
 ## 4. What we learned
 
