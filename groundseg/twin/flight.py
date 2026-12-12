@@ -269,6 +269,8 @@ class FlightTwin:
             thr, pitch, act = self._cmd(cmd, "ascent", craft.stage.engines)
             if cmd.get("fairing_jettison") and craft.fairing_attached:
                 craft.fairing_attached = False
+                # The RK4 mass state must drop the fairing even without stage separation.
+                s = (*s[:4], craft.mass_kg())
                 if tel["alt_m"] + cfg.elevation_m < atm_top:
                     max_q_limit = 14_000.0
                 res.events.append(f"T+{t:.1f}s fairing jettison at {tel['alt_m']/1000:.1f} km (q={ae['q']:.0f} Pa)")

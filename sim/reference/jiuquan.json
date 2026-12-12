@@ -1,0 +1,14 @@
+{
+  "archetype": "industrial",
+  "base_clear_weather_prob": 0.88,
+  "elevation_m": 1000.0,
+  "id": "earth_jiuquan",
+  "lat_deg": 40.96,
+  "lon_deg": 100.298,
+  "manufacturing_cost_mult": 0.84,
+  "max_azimuth_deg": 175.0,
+  "min_azimuth_deg": 40.0,
+  "name": "Jiuquan Satellite Launch Center",
+  "propellant_cost_mult": 0.88,
+  "region": "Gobi Desert, China"
+}
