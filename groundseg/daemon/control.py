@@ -611,7 +611,11 @@ class FaultResponder:
             asm = w.assemblies[aid]
             if asm.in_transit:
                 continue
-            pol = asm.policy or {}
+            # Stream pulses never echo `policy`, so overlay what this responder
+            # already sent; otherwise an accepted set_policy repeats every 2 ticks
+            # forever ($25 per uplink on each ground pass).
+            sent = (self.state.get("sent_policy") or {}).get(aid) or {}
+            pol = {**(asm.policy or {}), **(sent.get("policy") or {})}
 
             # 1. Thermal runaway (highest priority)
             if asm.bus_temp_k is not None and asm.bus_temp_k > self.thermal_warn_k:
@@ -745,6 +749,14 @@ class FaultResponder:
                 ckey = f"{f['assembly_id']}:{f['action']['kind']}"
                 lag = w.light_lag_ticks(f["node_id"]) if f.get("node_id") else 0
                 cooldowns[ckey] = now_t + max(2, lag + 2)
+                act = f["action"]
+                if act.get("kind") == "set_policy":
+                    sent_policy = self.state.setdefault("sent_policy", {})
+                    prior = (sent_policy.get(f["assembly_id"]) or {}).get("policy") or {}
+                    sent_policy[f["assembly_id"]] = {
+                        "tick": now_t,
+                        "policy": {**prior, **{k: v for k, v in act.items() if k not in ("kind", "assembly_id")}},
+                    }
             self.state.setdefault("history", []).append({
                 "tick": now_t,
                 "key": key,

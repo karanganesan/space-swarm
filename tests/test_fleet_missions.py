@@ -492,6 +492,36 @@ def test_fault_responder_prioritizes_and_emits_corrective_batches(db, snapshot):
     assert len(client.posts) == 1
 
 
+def test_fault_responder_does_not_resend_accepted_safe_mode(db, snapshot):
+    """Live bug, tick 2192-2600: pulses never echo `policy`, so the safe-mode
+    set_policy for an orbital lifter with an unrepairable fault repeated every
+    2 ticks at $25 per uplink. A sent policy must count as applied."""
+    _grant_all(db)
+    snap = seed_world(db, snapshot, epoch=1, tick=20)
+    snap["inventories"] = {"leo_return": {}}
+    snap["assemblies"]["asm_lifter"] = {
+        "assembly_id": "asm_lifter",
+        "node_id": "leo_return",
+        "in_transit": False,
+        "health": 0.77,
+        "hardware": {"bus_temp_k": 263.4},
+        "has_fault": True,
+        "site_autonomy_program_id": "edge-1",
+    }
+    db.save_state_snapshot(20, True, snap)
+    client = FakeClient()
+    fr = FaultResponder(db, Dispatcher(db, client, live=True))
+
+    fr.tick(build_world(db))
+    assert len(client.posts) == 1
+    assert client.posts[0][1] == [{"kind": "set_policy", "assembly_id": "asm_lifter", "duty_cycle": 0.0, "enabled": False}]
+
+    for tick in range(21, 40):
+        emit_pulse(db, tick - 20, tick, epoch=1)
+        fr.tick(build_world(db))
+    assert len(client.posts) == 1
+
+
 # --------------------------------------------------------------------------- 6. OrbitalTransferMission
 def test_orbital_transfer_mission_lambert_and_pass_gating(db, snapshot, catalog):
     _grant_all(db)
