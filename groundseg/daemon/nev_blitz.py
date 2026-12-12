@@ -100,6 +100,19 @@ FRAME_STATIC_IMPORT_COST_USD = 18_000.0
 ORBITAL_FRAME_SLOT_CAP = 8
 STATIC_FRAME_SLOT_CAP = 12
 
+# Commodities that Earth spot_trade NEVER sells (must be mined/refined off-Earth or bought P2P)
+EARTH_NON_BUYABLE_COMMODITIES = frozenset({
+    "regolith",
+    "water_ice",
+    "rare_earths",
+    "refined_rare",
+    "thorium_isotopes",
+    "pgms",
+    "zero_g_semiconductors",
+    "zblan_fiber",
+    "zero_g_biopharma",
+})
+
 # Modules that require off-Earth BOM (rare/semis/pgms/thorium) and CANNOT be cash-built on Earth
 ORBITAL_FAB_ONLY_MODULES = frozenset({
     "solar_power_transmitter",
@@ -1877,6 +1890,11 @@ class RevenueFleetMission:
         veh = VehicleModel.from_blueprint(launcher_bp)
         need_prop = veh.propellant_order(1.0)
         inv = w.node_inventory(home_sp)
+        safe_cargo = {
+            com: float(qty)
+            for com, qty in sorted((cargo or {}).items())
+            if com not in EARTH_NON_BUYABLE_COMMODITIES or float(inv.get(com, 0.0)) + 1e-6 >= float(qty)
+        }
         buy_batch: list[dict] = []
         buy_cost = 0.0
         for com, t in sorted(need_prop.items()):
@@ -1885,7 +1903,9 @@ class RevenueFleetMission:
                 q = math.ceil(deficit * 1.002 * 100.0) / 100.0
                 buy_batch += A.spot_buy_split("earth", com, q)
                 buy_cost += q * estimate_spot_buy_cost(self.catalog, home_sp, com, 1.0)
-        for com, qty in sorted((cargo or {}).items()):
+        for com, qty in sorted(safe_cargo.items()):
+            if com in EARTH_NON_BUYABLE_COMMODITIES:
+                continue
             need_c = float(qty) - float(inv.get(com, 0.0))
             if need_c > 0.01:
                 q = math.ceil(need_c * 100.0) / 100.0
@@ -1945,17 +1965,17 @@ class RevenueFleetMission:
             port["max_azimuth_deg"],
             float(dest_el["a"]),
         )
-        launch_act = A.launch_earth(launcher.assembly_id, dest_node, sol.azimuth_deg, cargo=cargo or None, kits=kits or None)
+        launch_act = A.launch_earth(launcher.assembly_id, dest_node, sol.azimuth_deg, cargo=safe_cargo or None, kits=kits or None)
         meta = {
             "tag": f"shuttle_launch:{flight_tag}:{launcher.assembly_id}",
             "kind": "shuttle_launch",
             "assembly_id": launcher.assembly_id,
             "destination_node": dest_node,
             "kits": kits or [],
-            "cargo": cargo or {},
+            "cargo": safe_cargo or {},
         }
         return "act", (
-            f"launch {launcher.assembly_id} -> {dest_node} az {sol.azimuth_deg:.2f} (kits={kits or []}, cargo={cargo or {}})",
+            f"launch {launcher.assembly_id} -> {dest_node} az {sol.azimuth_deg:.2f} (kits={kits or []}, cargo={safe_cargo or {}})",
             [launch_act],
             0.0,
             meta,
@@ -2006,19 +2026,21 @@ class RevenueFleetMission:
             _, kid, klabel, kmass = earth_kits[0]
             seed_cargo: dict[str, float] = {}
             headroom = max(0.0, 13.3 - kmass)
+            # Only spot-buy Earth-available silicon here (refined_rare & water_ice are off-Earth/P2P only)
             if headroom >= 2.0 and "shipyard" in klabel:
-                seed_cargo = {"refined_rare": 0.70, "silicon": 1.30}
+                seed_cargo = {"silicon": 2.0}
             elif headroom >= 1.0:
-                seed_cargo = {"refined_rare": round(min(0.40, headroom * 0.4), 2), "silicon": round(min(0.60, headroom * 0.6), 2)}
+                seed_cargo = {"silicon": round(min(1.0, headroom), 2)}
             return self._plan_earth_to_leo_flight(
                 w, home_sp, dest_node="leo_return", kits=[kid], cargo=seed_cargo, flight_tag=f"kit:{klabel}",
             )
 
-        # 3. If an orbital shipyard exists at `leo_return` (or similar orbital node) and BOM is short, shuttle BOM chunk
+        # 3. If an orbital shipyard exists at `leo_return` (or similar orbital node) and BOM is short, shuttle Earth-buyable BOM chunk
         yards = discover_orbital_shipyards(self.db, w)
         if yards and opt and bom:
             dest_node = str(yards[0]["node_id"])
             inv = w.node_inventory(dest_node)
+            earth_inv = w.node_inventory(home_sp)
             chunk: dict[str, float] = {}
             rem_cap = 13.0
             for com, req_qty in sorted(bom.items()):
@@ -2026,15 +2048,21 @@ class RevenueFleetMission:
                 if need <= 0.01 or rem_cap <= 0.1:
                     continue
                 if com == "zero_g_semiconductors":
-                    # Earth cannot buy zero_g_semiconductors; bring refined_rare + silicon feedstock instead
-                    for fcom, per_t in (("refined_rare", 0.65), ("silicon", 1.65)):
-                        fneed = round(max(0.0, need * per_t - float(inv.get(fcom, 0.0))), 2)
-                        take = round(min(fneed, rem_cap), 2)
-                        if take > 0.01:
-                            chunk[fcom] = round(chunk.get(fcom, 0.0) + take, 2)
-                            rem_cap = round(rem_cap - take, 2)
+                    # Earth buys only silicon; add refined_rare only if already on hand at home_sp
+                    sneed = round(max(0.0, need * 1.65 - float(inv.get("silicon", 0.0))), 2)
+                    stake = round(min(sneed, rem_cap), 2)
+                    if stake > 0.01:
+                        chunk["silicon"] = round(chunk.get("silicon", 0.0) + stake, 2)
+                        rem_cap = round(rem_cap - stake, 2)
+                    rneed = round(min(max(0.0, need * 0.65 - float(inv.get("refined_rare", 0.0))), float(earth_inv.get("refined_rare", 0.0)), rem_cap), 2)
+                    if rneed > 0.01:
+                        chunk["refined_rare"] = round(chunk.get("refined_rare", 0.0) + rneed, 2)
+                        rem_cap = round(rem_cap - rneed, 2)
                     continue
-                take = round(min(need, rem_cap), 2)
+                if com in EARTH_NON_BUYABLE_COMMODITIES and float(earth_inv.get(com, 0.0)) <= 0.01:
+                    continue
+                avail_limit = float(earth_inv.get(com, 0.0)) if com in EARTH_NON_BUYABLE_COMMODITIES else need
+                take = round(min(need, avail_limit, rem_cap), 2)
                 if take > 0.01:
                     chunk[com] = round(chunk.get(com, 0.0) + take, 2)
                     rem_cap = round(rem_cap - take, 2)

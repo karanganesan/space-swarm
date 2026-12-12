@@ -1304,12 +1304,12 @@ def test_revenue_fleet_recovers_from_prior_tick_dedup_outbox_and_runs_phase_a2_k
         "policy": {},
         "utility_tariff": {},
     }
-    snap["inventories"]["earth_jiuquan"] = {"refined_rare": 2.0, "silicon": 2.0, "lox": 500.0, "rp1": 200.0, "lh2": 40.0}
+    snap["inventories"]["earth_jiuquan"] = {"lox": 500.0, "rp1": 200.0, "lh2": 40.0}
     snap["company"]["inventories"] = dict(snap["inventories"])
     snap["flight_software"] = {"albion-ascent": "albion-ascent", "albion-booster": "albion-booster"}
     db.save_state_snapshot(2502, True, snap)
 
-    # Clear FSW upload & bind checks so shuttle launches directly with kits=['kit-yard-1'] + seed cargo!
+    # Clear FSW upload & bind checks -> buys ONLY silicon (never refined_rare/water_ice!) then launches with kits=['kit-yard-1']!
     from groundseg.fsw import registry
     for pn in ("albion-ascent", "albion-booster"):
         p = registry.get(pn)
@@ -1318,13 +1318,25 @@ def test_revenue_fleet_recovers_from_prior_tick_dedup_outbox_and_runs_phase_a2_k
         snap["assemblies"]["asm-shuttle-1"]["flight_programs"][p.phase] = p.version_name
     db.save_state_snapshot(2502, True, snap)
     rev.cfg.allow_unqualified = True
+    out_buy = rev.tick(build_world(db))
+    assert "queued" in out_buy
+    buy_batch = client.posts[-1][1]
+    assert all(a["kind"] == "spot_trade" for a in buy_batch)
+    assert all(a["commodity"] not in nb.EARTH_NON_BUYABLE_COMMODITIES for a in buy_batch)
+    emit_receipt(db, 105, 2502, "bought 2.00t silicon at earth_jiuquan")
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    snap["inventories"]["earth_jiuquan"]["silicon"] = 2.0
+    snap["company"]["inventories"] = dict(snap["inventories"])
+    db.save_state_snapshot(2503, True, snap)
+
     out3 = rev.tick(build_world(db))
     assert "queued" in out3
     launch_act = client.posts[-1][1][0]
     assert launch_act["kind"] == "launch_transit"
     assert launch_act["destination_node"] == "leo_return"
     assert launch_act["kits"] == ["kit-yard-1"]
-    assert launch_act["cargo"] == {"refined_rare": 0.7, "silicon": 1.3}
+    assert launch_act["cargo"] == {"silicon": 2.0}
     emit_receipt(db, 11, 2503, "Launched asm-shuttle-1 to leo_return")
     assert rev.tick(build_world(db)) == "confirmed"
 
