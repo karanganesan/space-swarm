@@ -1411,3 +1411,180 @@ def test_revenue_fleet_skips_earth_autonomy_bind_and_packs_biopharma_lab(db, sna
     assert act["kind"] == "build_assembly"
     assert act["blueprint_id"] == "bp-bio-1"
     assert act["packed"] is True
+
+
+def test_revenue_fleet_stale_pulse_shuttle_launch_and_auto_deploy(db, snapshot, catalog):
+    from groundseg.fsw import registry
+
+    snap = seed_world(
+        db,
+        snapshot,
+        tick=3196,
+        cash=3_295_000.0,
+        earth_orbit_achieved=True,
+        peering_configured=True,
+        pad_public=True,
+    )
+    snap["weather"] = {"clearance": "clear", "spaceport_id": "earth_jiuquan"}
+    snap["assemblies"] = {
+        "asm_starter_lifter_1": {
+            "assembly_id": "asm_starter_lifter_1",
+            "blueprint_id": "bp_starter_lifter_mk1",
+            "node_id": "leo_return",
+            "in_transit": False,
+        },
+        "asm-39148": {
+            "assembly_id": "asm-39148",
+            "label": "albion-reused-lifter-1",
+            "blueprint_id": "bp_starter_lifter_mk1",
+            "node_id": "earth_jiuquan",
+            "in_transit": False,
+            "fuel_lox_t": 0.0,
+            "fuel_lh2_t": 0.0,
+            "fuel_lch4_t": 0.0,
+            "fuel_rp1_t": 0.0,
+            "fuel_xenon_t": 0.0,
+            "flight_programs": {},
+            "policy": {},
+            "utility_tariff": {},
+        },
+    }
+    snap["payload_kits"] = {
+        "kit-39371": {"kit_id": "kit-39371", "label": "albion-leo-shipyard", "node_id": "earth_jiuquan", "mass_t": 11.05},
+        "kit-39377": {"kit_id": "kit-39377", "label": "albion-leo-fab", "node_id": "earth_jiuquan", "mass_t": 10.35},
+    }
+    snap["inventories"]["earth_jiuquan"] = {"silicon": 2.6}
+    snap["company"]["inventories"] = dict(snap["inventories"])
+
+    fsw_map = {}
+    for pn, fid in (("albion-ascent", "gnc-38384"), ("albion-booster", "gnc-38386")):
+        p = registry.get(pn)
+        registry.record(db, p)
+        registry.mark_uploaded(db, p.sha256, fid, 2180)
+        fsw_map[fid] = {"id": fid, "name": p.version_name, "phase": p.phase}
+    snap["flight_software"] = fsw_map
+    db.save_state_snapshot(3196, True, snap)
+
+    # Fresh telemetry pulse shows 520 t fuel, while snapshot still shows 0 t and {} flight_programs
+    db.ingest_packets(
+        1,
+        [{
+            "seq": 3964,
+            "tick": 3201,
+            "kind": "telemetry_pulse",
+            "data": {
+                "tick": 3201,
+                "cash": 3_295_000.0,
+                "weather": {"clearance": "clear", "spaceport_id": "earth_jiuquan"},
+                "assemblies": [{
+                    "assembly_id": "asm-39148",
+                    "node_id": "earth_jiuquan",
+                    "in_transit": False,
+                    "fuel_t": 520.0,
+                    "health": 1.0,
+                    "has_fault": False,
+                }],
+            },
+        }],
+        "ws",
+    )
+
+    client = FakeClient()
+    gate = ApprovalGate(db)
+    gate.issue_grant(approver="navasini", scopes=("all",), max_usd=2_000_000.0, reason="Live blitz")
+    dx = Dispatcher(db, client, live=True, approval_gate=gate)
+    rev = RevenueFleetMission(
+        NevBlitzConfig(enable_power_fleet=True, enable_compute_fleet=False, allow_unqualified=True),
+        db,
+        dx,
+        catalog,
+    )
+    rev.state["built_phase_a_kits"] = [
+        {"name": "albion-leo-shipyard", "label": "albion-leo-shipyard", "kit_id": "kit-39371"},
+        {"name": "albion-leo-fab", "label": "albion-leo-fab", "kit_id": "kit-39377"},
+    ]
+    rev.state["tariffed_pads"] = ["earth_jiuquan"]
+    rev.save()
+
+    # 1. Skips spot_trade and refuel_assembly; binds albion-ascent first
+    out1 = rev.tick(build_world(db))
+    assert "bind" in out1 and "queued" in out1
+    act1 = client.posts[-1][1][0]
+    assert act1["kind"] == "bind_flight_software"
+    assert act1["assembly_id"] == "asm-39148"
+    assert all(p[1][0]["kind"] not in ("spot_trade", "refuel_assembly") for p in client.posts)
+    ascent_ver = registry.get("albion-ascent").version_name
+    emit_receipt(db, 3970, 3201, f"bound Ascent GNC '{ascent_ver}' (gnc-38384) to asm-39148")
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    # 2. Binds albion-booster even though snapshot still shows flight_programs={}
+    out2 = rev.tick(build_world(db))
+    assert "bind" in out2 and "queued" in out2
+    act2 = client.posts[-1][1][0]
+    assert act2["kind"] == "bind_flight_software"
+    assert act2["assembly_id"] == "asm-39148"
+    assert act2["program_id"] == "gnc-38386"
+    booster_ver = registry.get("albion-booster").version_name
+    emit_receipt(db, 3971, 3202, f"bound BoosterLanding GNC '{booster_ver}' (gnc-38386) to asm-39148")
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    # 3. Launches asm-39148 -> leo_return with kit-39371 + 2.0t silicon; confirms via live ORBIT ACHIEVED receipt without assembly_id
+    out3 = rev.tick(build_world(db))
+    assert "launch" in out3 and "queued" in out3
+    act3 = client.posts[-1][1][0]
+    assert act3["kind"] == "launch_transit"
+    assert act3["assembly_id"] == "asm-39148"
+    assert act3["destination_node"] == "leo_return"
+    assert act3["kits"] == ["kit-39371"]
+    assert act3["cargo"] == {"silicon": 2.0}
+    emit_receipt(
+        db,
+        3972,
+        3203,
+        "ORBIT ACHIEVED (flt-99999): Orbit achieved at T+513.5s: 220 x 250 km | STAGE-1 BOOSTER CORE RECOVERED",
+        created_id="trn-99999",
+    )
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    # 4. Pulse shows asm-39148 arrived at leo_return even while stale snapshot still shows kit-39371 at earth_jiuquan -> deploys kit-39371!
+    db.ingest_packets(
+        1,
+        [{
+            "seq": 3975,
+            "tick": 3205,
+            "kind": "telemetry_pulse",
+            "data": {
+                "tick": 3205,
+                "cash": 3_295_000.0,
+                "weather": {"clearance": "clear", "spaceport_id": "earth_jiuquan"},
+                "assemblies": [{
+                    "assembly_id": "asm-39148",
+                    "node_id": "leo_return",
+                    "in_transit": False,
+                    "fuel_t": 19.5,
+                    "health": 1.0,
+                    "has_fault": False,
+                }],
+            },
+        }],
+        "ws",
+    )
+    out4 = rev.tick(build_world(db))
+    assert "deploy off-Earth PayloadKit" in out4 and "queued" in out4
+    act4 = client.posts[-1][1][0]
+    assert act4 == {"kind": "deploy_kit", "kit_id": "kit-39371", "label": "albion-leo-shipyard"}
+    emit_receipt(db, 3976, 3205, "deployed albion-leo-shipyard (asm-99999)", created_id="asm-99999")
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    # 5. Does NOT re-launch kit-39371 or launch kit-39377
+    rev.state["tariffed_assemblies"] = ["asm-39148", "asm-99999"]
+    rev.save()
+    out5 = rev.tick(build_world(db))
+    assert "kit-39371" not in out5
+    assert "kit-39377" not in out5
+    assert all(
+        p[1][0].get("kits") != ["kit-39377"]
+        for p in client.posts
+        if p[1] and p[1][0].get("kind") == "launch_transit"
+    )
+

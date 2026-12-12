@@ -389,13 +389,44 @@ def _match_build_receipts_with_fallback(
 
     extra_lc = [str(t).lower() for t in (extra_terms or []) if t]
     for i, (a, h) in enumerate(zip(batch, hits)):
-        if h is not None or a.get("kind") not in ("build_assembly", "commission_shipyard_build"):
+        if h is not None:
             continue
-        terms = [
-            str(x).lower()
-            for x in (a.get("label"), a.get("blueprint_id"), a.get("shipyard_assembly_id"))
-            if x
-        ] + extra_lc
+        kind = a.get("kind")
+        if kind in ("build_assembly", "commission_shipyard_build"):
+            terms = [
+                str(x).lower()
+                for x in (a.get("label"), a.get("blueprint_id"), a.get("shipyard_assembly_id"))
+                if x
+            ] + extra_lc
+        elif kind == "launch_transit":
+            terms = [
+                t
+                for t in (
+                    "orbit achieved",
+                    "trn-",
+                    "flt-",
+                    "launched",
+                    "transit",
+                    str(a.get("destination_node") or "").lower(),
+                    "scrub",
+                    "abort",
+                    "failed",
+                    "launch",
+                )
+                if t
+            ]
+        elif kind == "deploy_kit":
+            terms = [
+                t
+                for t in (
+                    str(a.get("kit_id") or "").lower(),
+                    str(a.get("label") or "").lower(),
+                    "deployed",
+                )
+                if t
+            ]
+        else:
+            continue
         if not terms:
             continue
         matched = None
@@ -1122,6 +1153,9 @@ class RevenueFleetMission:
             "tariffed_pads": [],
             "bound_autonomy_aids": [],
             "deployed_kits": [],
+            "deployed_kit_assemblies": [],
+            "refueled_shuttles": [],
+            "bound_fsw_pairs": [],
             "shuttle_launches": [],
             "credit_draws": [],
             "history": [],
@@ -1889,6 +1923,16 @@ class RevenueFleetMission:
 
         veh = VehicleModel.from_blueprint(launcher_bp)
         need_prop = veh.propellant_order(1.0)
+        total_need = sum(float(t) for t in need_prop.values())
+        refueled_set = set(self.state.get("refueled_shuttles") or [])
+        already_fueled = (
+            (total_need > 0.0 and launcher.fuel_total_t is not None and float(launcher.fuel_total_t) >= 0.98 * total_need)
+            or launcher.assembly_id in refueled_set
+            or (
+                self._has_ok_receipt("refueled", launcher.assembly_id)
+                and (launcher.fuel_total_t is None or float(launcher.fuel_total_t) >= 0.98 * total_need)
+            )
+        )
         inv = w.node_inventory(home_sp)
         safe_cargo = {
             com: float(qty)
@@ -1897,12 +1941,13 @@ class RevenueFleetMission:
         }
         buy_batch: list[dict] = []
         buy_cost = 0.0
-        for com, t in sorted(need_prop.items()):
-            deficit = float(t) - float(launcher.tanks_t.get(com, 0.0)) - float(inv.get(com, 0.0))
-            if deficit > 0.01:
-                q = math.ceil(deficit * 1.002 * 100.0) / 100.0
-                buy_batch += A.spot_buy_split("earth", com, q)
-                buy_cost += q * estimate_spot_buy_cost(self.catalog, home_sp, com, 1.0)
+        if not already_fueled:
+            for com, t in sorted(need_prop.items()):
+                deficit = float(t) - float(launcher.tanks_t.get(com, 0.0)) - float(inv.get(com, 0.0))
+                if deficit > 0.01:
+                    q = math.ceil(deficit * 1.002 * 100.0) / 100.0
+                    buy_batch += A.spot_buy_split("earth", com, q)
+                    buy_cost += q * estimate_spot_buy_cost(self.catalog, home_sp, com, 1.0)
         for com, qty in sorted(safe_cargo.items()):
             if com in EARTH_NON_BUYABLE_COMMODITIES:
                 continue
@@ -1917,13 +1962,19 @@ class RevenueFleetMission:
             meta = {"tag": f"shuttle_buy:{flight_tag}:{launcher.assembly_id}", "kind": "shuttle_buy"}
             return "act", (f"buy shuttle propellant & orbital BOM (~${buy_cost:,.0f})", buy_batch, round(buy_cost, 2), meta)
 
-        load = {c: round(max(0.0, float(t) - float(launcher.tanks_t.get(c, 0.0))), 3) for c, t in need_prop.items()}
-        load = {c: v for c, v in load.items() if v > 0.01}
-        if load:
-            act = A.refuel(launcher.assembly_id, **load)
-            meta = {"tag": f"shuttle_refuel:{flight_tag}:{launcher.assembly_id}", "kind": "shuttle_refuel"}
-            return "act", (f"refuel {launcher.assembly_id} for {dest_node}", [act], 0.0, meta)
+        if not already_fueled:
+            load = {c: round(max(0.0, float(t) - float(launcher.tanks_t.get(c, 0.0))), 3) for c, t in need_prop.items()}
+            load = {c: v for c, v in load.items() if v > 0.01}
+            if load:
+                act = A.refuel(launcher.assembly_id, **load)
+                meta = {
+                    "tag": f"shuttle_refuel:{flight_tag}:{launcher.assembly_id}",
+                    "kind": "shuttle_refuel",
+                    "assembly_id": launcher.assembly_id,
+                }
+                return "act", (f"refuel {launcher.assembly_id} for {dest_node}", [act], 0.0, meta)
 
+        bound_fsw = set(self.state.get("bound_fsw_pairs") or [])
         for pname in ("albion-ascent", "albion-booster"):
             if pname == "albion-booster" and not getattr(veh, "reusable", False):
                 continue
@@ -1942,8 +1993,19 @@ class RevenueFleetMission:
                 meta = {"tag": f"shuttle_upload:{pname}", "kind": "upload_fsw", "record_prog": prog.name}
                 return "act", (f"upload {prog.version_name} for shuttle", [prog.upload_action()], 0.0, meta)
             bound = (launcher.flight_programs or {}).get(prog.phase or "")
-            if not bound or (pid not in str(bound) and prog.version_name not in str(bound)):
-                meta = {"tag": f"shuttle_bind:{launcher.assembly_id}:{pname}", "kind": "bind_fsw"}
+            pair_key = f"{launcher.assembly_id}:{pname}"
+            already_bound = (
+                bool(bound and (pid in str(bound) or prog.version_name in str(bound)))
+                or pair_key in bound_fsw
+                or self._has_ok_receipt("bound", launcher.assembly_id, prog.version_name)
+            )
+            if not already_bound:
+                meta = {
+                    "tag": f"shuttle_bind:{launcher.assembly_id}:{pname}",
+                    "kind": "bind_fsw",
+                    "assembly_id": launcher.assembly_id,
+                    "program_name": pname,
+                }
                 return "act", (f"bind {prog.version_name} to {launcher.assembly_id}", [prog.bind_action(launcher.assembly_id, pid)], 0.0, meta)
 
         wx = w.weather or {}
@@ -1990,6 +2052,11 @@ class RevenueFleetMission:
     ) -> tuple[str, Any] | None:
         """Deploy arrived off-Earth PayloadKits, launch stowed Earth kits, and shuttle missing orbital BOM."""
         deployed = set(self.state.get("deployed_kits") or [])
+        launched_kit_ids = {
+            str(k)
+            for x in (self.state.get("shuttle_launches") or [])
+            for k in (x.get("kits") or [])
+        }
 
         # 1. Unpack any PayloadKit that has already arrived off-Earth ($0)
         for kid in sorted(w.payload_kits or {}):
@@ -2005,14 +2072,39 @@ class RevenueFleetMission:
                 meta = {"tag": f"deploy_kit:{kid}", "kind": "deploy_kit", "kit_id": kid, "node_id": knode, "label": label}
                 return "act", (f"deploy off-Earth PayloadKit {label} ({kid}) at {knode}", [act], 0.0, meta)
 
+        for rec in (self.state.get("shuttle_launches") or []):
+            lasm = w.assemblies.get(str(rec.get("assembly_id") or ""))
+            if lasm is not None and not lasm.in_transit and lasm.node_id and not _is_earth_node(lasm.node_id):
+                for kid in (rec.get("kits") or []):
+                    skid = str(kid)
+                    if skid in deployed:
+                        continue
+                    label = str(((w.payload_kits or {}).get(skid) or {}).get("label") or skid)
+                    act = A.deploy_kit(skid, label=label)
+                    meta = {"tag": f"deploy_kit:{skid}", "kind": "deploy_kit", "kit_id": skid, "node_id": lasm.node_id, "label": label}
+                    return "act", (f"deploy off-Earth PayloadKit {label} ({skid}) at {lasm.node_id}", [act], 0.0, meta)
+
         # 2. Launch Earth-stowed PayloadKits (`albion-leo-shipyard` first!) + up to 2 t seed BOM to `leo_return`
-        has_own_shipyard = any(y["mode"] == "local" for y in discover_orbital_shipyards(self.db, w))
+        has_own_shipyard = (
+            any(y["mode"] == "local" for y in discover_orbital_shipyards(self.db, w))
+            or any(
+                "shipyard" in str(((w.payload_kits or {}).get(k) or {}).get("label") or "").lower()
+                for k in (deployed | launched_kit_ids)
+            )
+            or any(
+                "shipyard" in str(d.get("label") or "").lower()
+                for d in (self.state.get("deployed_kit_assemblies") or [])
+                if isinstance(d, dict)
+            )
+        )
         earth_kits: list[tuple[int, str, str, float]] = []
         kit_mass_by_name = {
             str(s["name"]): _blueprint_dry_mass_t(self.catalog, str(s["frame"]), list(s["modules"]))
             for s in PHASE_A_ORBITAL_KITS
         }
         for kid, kit in sorted((w.payload_kits or {}).items()):
+            if kid in deployed or kid in launched_kit_ids:
+                continue
             if not isinstance(kit, dict) or kit.get("node_id") != home_sp:
                 continue
             klabel = str(kit.get("label") or kid)
@@ -2174,9 +2266,39 @@ class RevenueFleetMission:
             if meta["kit_id"] not in arr:
                 arr.append(meta["kit_id"])
             st["deployed_kits"] = arr
+            st.setdefault("deployed_kit_assemblies", []).append({
+                "kit_id": meta["kit_id"],
+                "assembly_id": cid,
+                "label": meta.get("label"),
+                "node_id": meta.get("node_id"),
+                "tick": w.tick,
+            })
+        elif kind == "shuttle_refuel":
+            aid = meta.get("assembly_id") or (batch[0].get("assembly_id") if batch else None)
+            if aid:
+                arr = list(st.get("refueled_shuttles") or [])
+                if aid not in arr:
+                    arr.append(aid)
+                st["refueled_shuttles"] = arr
+        elif kind == "bind_fsw":
+            aid = meta.get("assembly_id")
+            pname = meta.get("program_name")
+            if (not aid or not pname) and tag.startswith("shuttle_bind:"):
+                parts = tag.split(":", 2)
+                if len(parts) == 3:
+                    aid, pname = aid or parts[1], pname or parts[2]
+            if aid and pname:
+                pair = f"{aid}:{pname}"
+                arr = list(st.get("bound_fsw_pairs") or [])
+                if pair not in arr:
+                    arr.append(pair)
+                st["bound_fsw_pairs"] = arr
         elif kind == "shuttle_launch":
+            aid = meta.get("assembly_id")
+            if aid and aid in (st.get("refueled_shuttles") or []):
+                st["refueled_shuttles"] = [x for x in st["refueled_shuttles"] if x != aid]
             st.setdefault("shuttle_launches", []).append({
-                "assembly_id": meta.get("assembly_id"),
+                "assembly_id": aid,
                 "destination_node": meta.get("destination_node"),
                 "kits": meta.get("kits") or [],
                 "cargo": meta.get("cargo") or {},
@@ -2399,7 +2521,7 @@ class RevenueFleetMission:
                         self.save()
                         return "confirmed (prior outbox)"
                 elif (
-                    tag.startswith(("earth_pad_tariff:", "peering_policy", "utility_tariff:", "bind_autonomy:"))
+                    tag.startswith(("earth_pad_tariff:", "peering_policy", "utility_tariff:", "bind_autonomy:", "shuttle_refuel:", "shuttle_bind:"))
                     and int(w.tick) - prior_tick > RECEIPT_TIMEOUT_TICKS
                 ):
                     self._apply_confirmed_meta(meta, batch, [], w)
