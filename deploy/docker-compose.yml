@@ -1,0 +1,21 @@
+# Two long-running services sharing one SQLite volume (WAL mode: one writer, many readers).
+#   docker compose -f deploy/docker-compose.yml up -d
+# The daemon runs DRY-RUN; add "--live --i-understand-live" to its command when you are ready.
+services:
+  ingest:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    command: ["python", "-m", "groundseg", "ingest", "--markets-every", "10"]
+    env_file: ../.env
+    environment: { SPACERACE_DB: /data/groundseg.sqlite3 }
+    volumes: ["groundseg-data:/data"]
+    restart: always
+  daemon:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    command: ["python", "-m", "groundseg", "daemon"]
+    env_file: ../.env
+    environment: { SPACERACE_DB: /data/groundseg.sqlite3 }
+    volumes: ["groundseg-data:/data"]
+    depends_on: [ingest]
+    restart: always
+volumes:
+  groundseg-data: {}

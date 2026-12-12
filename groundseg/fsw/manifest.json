@@ -1,0 +1,23 @@
+{
+  "_comment": "Onboard software registry. 'qualified' may only be set true after a passing twin Monte Carlo sweep or HITL stand run; the control daemon refuses to bind unqualified programs for live flights.",
+  "programs": [
+    {
+      "name": "albion-ascent",
+      "file": "programs/ascent_v1.py",
+      "kind": "flight",
+      "phase": "ascent",
+      "entry": "step",
+      "qualified": false,
+      "notes": "Starter Lifter Mk-I ascent to LEO with explicit SECO; S1 reserve 12% for recovery."
+    },
+    {
+      "name": "albion-booster",
+      "file": "programs/booster_landing_v1.py",
+      "kind": "flight",
+      "phase": "booster_landing",
+      "entry": "step",
+      "qualified": false,
+      "notes": "Stage-1 ASDS recovery: entry burn + suicide burn."
+    }
+  ]
+}

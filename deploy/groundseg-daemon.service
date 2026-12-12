@@ -1,0 +1,16 @@
+# systemd unit for the control daemon (DRY-RUN as shipped).
+# To go live, append:  --live --i-understand-live   to ExecStart.
+[Unit]
+Description=Albion ground segment - control daemon
+After=groundseg-ingest.service
+Requires=groundseg-ingest.service
+
+[Service]
+WorkingDirectory=/opt/space-swarm
+EnvironmentFile=/opt/space-swarm/.env
+ExecStart=/usr/bin/python3 -m groundseg daemon
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

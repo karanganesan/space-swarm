@@ -1,0 +1,16 @@
+# systemd unit: copy to /etc/systemd/system/, adjust paths/user, then
+#   systemctl daemon-reload && systemctl enable --now groundseg-ingest
+[Unit]
+Description=Albion ground segment - Space Race stream ingestor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/space-swarm
+EnvironmentFile=/opt/space-swarm/.env
+ExecStart=/usr/bin/python3 -m groundseg ingest --markets-every 10
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

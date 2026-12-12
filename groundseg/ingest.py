@@ -67,6 +67,11 @@ class StreamIngestor:
             try:
                 await self._session()
                 attempt = 0
+                # server closed cleanly: brief pause, then reconnect with a fresh ticket
+                try:
+                    await asyncio.wait_for(self._stop.wait(), timeout=RECONNECT_BACKOFF_S[0])
+                except asyncio.TimeoutError:
+                    pass
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - any failure -> reconnect with backoff

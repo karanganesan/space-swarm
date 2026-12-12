@@ -1,12 +1,91 @@
-# space-swarm — Albion Ground Segment (Space Race v18.4)
+# space-swarm — Albion Ground Segment for Space Race v18.4
 
-Work in progress. Team-owned ground segment for the Space Race simulation:
+Team-owned, persistent ground segment for the shared Space Race simulation
+(`https://space-race.durableintel.com`). It talks to the raw REST + WebSocket API; the hosted `/mcp`
+endpoint is used only for docs and inspection.
 
-- `groundseg/client.py` — REST transport (auth, gzip, safe-retry policy, idempotency, metering guards)
-- `groundseg/db.py` — SQLite store keyed by `(stream_epoch, seq)`
-- `groundseg/ingest.py` — WebSocket stream ingestor (ticket, hello/epoch reset, gap + lag backfill, reconnect)
-- `groundseg/astro/` — J2000 Kepler ephemeris, Lambert/porkchop `tof_hours` planner, launch azimuth solver
-- `groundseg/twin/` — local 0.5 s RK4 flight twin + onboard Python-subset VM sandbox
-- `spacerace-docs/` — ICD bundle and catalog snapshot pulled from the server
+```
+ WSS /ws/company/stream ──► ingest.py ──► SQLite (WAL) ◄── daemon/ (1 s fast loop) ──► POST /v1/company/actions
+ GET /v1/company/stream ─┘  (epoch/gap/lag)     ▲                │
+ GET /v1/market/*, /v1/rfps ─(market recorder)──┘      astro/ (azimuth, Lambert, tof_hours)
+                                                       fsw/   (versioned onboard programs)
+```
 
-Setup: `cp .env.example .env` and set `SPACERACE_TOKEN`. Secrets (`.env`, `.mcp.json`) are git-ignored.
+| Subsystem | Path | Status |
+| :-- | :-- | :-- |
+| REST client (auth, gzip, safe-retry policy, idempotency, DSN/HITL metering guards) | `groundseg/client.py` | done |
+| Persistent DB keyed by `(stream_epoch, seq)` + fan-out tables | `groundseg/db.py` | done |
+| Stream ingestor: ticket mint, `hello`, epoch reset, eviction gaps, `stream_lagged` backfill, reconnect backoff, budgeted cold resync, public-market recorder | `groundseg/ingest.py` | done, tested live |
+| J2000 Kepler ephemeris (validated against server state vectors) | `groundseg/astro/kepler.py` | done |
+| Lambert solver + porkchop `tof_hours` planner (patched-conic Oberth burns) | `groundseg/astro/lambert.py`, `transfer.py` | done |
+| Earth launch azimuth solver (corridor, plane-change penalty, rotational assist) | `groundseg/astro/azimuth.py` | done |
+| 48-action validator (from `/v1/schema`, `deny_unknown_fields`) + builders | `groundseg/actions.py` | done |
+| Onboard VM grammar linter + sandbox | `groundseg/twin/vm.py` | done |
+| Flight software: ascent + booster landing, versioned upload/bind pipeline | `groundseg/fsw/` | programs are **drafts, unqualified** |
+| Control daemon: first-orbit mission state machine, outbox, receipt reconciliation | `groundseg/daemon/` | done, **dry-run by default** |
+| Local 0.5 s RK4 flight twin | `groundseg/twin/` | **deferred** (physics primitives + vehicle model only) |
+
+## Setup
+
+```bash
+pip install -e ".[dev]"          # websockets, numpy, pytest
+cp .env.example .env              # set SPACERACE_TOKEN=sr-...   (git-ignored)
+cp .mcp.json.example .mcp.json    # optional: Claude Code inspection MCP (git-ignored)
+python -m pytest -q
+```
+
+## Operating
+
+```bash
+gs status                         # $0 handshake + DB cursor + weather + mission state
+gs ingest                         # start this FIRST and keep it running: stream history lives only 16 ticks
+gs plan                           # preview every remaining first-orbit step from the DB world view
+gs daemon                         # DRY-RUN: logs + outbox rows, posts nothing
+gs daemon --live --i-understand-live [--allow-unqualified] [--allow-caution] [--expend-booster]
+gs azimuth --target leo_return    # launch_azimuth_deg for the home spaceport
+gs transfer --from leo_return --to mars --now 300 --window 2200   # tof_hours + departure tick
+gs fsw lint | list | show NAME
+gs resync --yes                   # one compact cold-recovery snapshot (DSN-metered)
+gs ephem-check                    # ephemeris residuals vs catalog
+```
+
+(`gs` is installed by `pip install -e .`; `python -m groundseg ...` works without installing.)
+
+Long-running: `scripts/run_ingest.sh`, `scripts/run_daemon.sh`, systemd units in `deploy/`, or
+`docker compose -f deploy/docker-compose.yml up -d` (ingest + daemon sharing one SQLite volume).
+
+## Safety rails
+
+* **Dry-run by default.** `--live` also requires `--i-understand-live`. Dry-run mission state is stored
+  separately so a later live run starts clean.
+* **Deterministic idempotency keys** on every action batch (`albion:<mission>:<step>:<hash>`), so restarts
+  and transport retries are deduplicated by the server. HTTP 200 only means *queued*; steps advance only
+  on matching `action_receipt` packets. Failed receipts retry with a new key up to 3 times, then halt.
+* **Unqualified flight software is never bound** unless `--allow-unqualified` is given. Both shipped
+  programs are linted but unflown: qualify them (local twin once built, or the $2,000 HITL flight stand)
+  and set `"qualified": true` in `groundseg/fsw/manifest.json`.
+* Launch is gated on `clear` weather (`--allow-caution` to relax), a full tank check from live
+  telemetry, a fresh ingest stream (<15 s), and a cash floor for purchases.
+* Metered endpoints (`/v1/company/telemetry`, test stands) require explicit acknowledgement in code and
+  are never auto-retried; the ingestor's automatic cold resync is limited to once per 16 ticks.
+
+## First-orbit mission (home: `earth_jiuquan`, 40.96° N, corridor 40–175°)
+
+`buy_propellant → refuel → upload_ascent → upload_booster → bind_ascent → bind_booster → launch → in_flight → done`
+
+* Starter Lifter Mk-I: S1 methalox 410 t (9 × 890 kN, ε 16), S2 hydrolox 110 t (2 × 580 kN, ε 78).
+  Full load ≈ 414.1 t LOX + 90.2 t LCH4 + 15.7 t LH2 ≈ $92k at Jiuquan.
+* `leo_return` (51.64°) is reachable with zero plane change at azimuth 124.73° (or 55.27°).
+
+## Calibration notes
+
+* Server frame is Y-up: `server = (x_ecl, z_ecl, -y_ecl)`. Heliocentric nodes match the catalog exactly;
+  Earth uses a = 1.00000261 AU, e = 0.01671123, i = 0.00005°, Ω = −11.26064°, ϖ = 102.94719°, L = 100.46435°
+  (0.15 km residual). Earth–Moon L-point nodes are approximate (≤ ~1 % of distance).
+* Intra-Earth-system Δv from `transfer.py` follows a direct Lambert between node states; compare it with
+  real `action_receipt` / `flight_playback` numbers before trusting propellant margins.
+
+## Secrets
+
+`.env` and `.mcp.json` are git-ignored. Saved server docs had the team token embedded by the server;
+it is scrubbed to `sr-YOUR-TEAM-TOKEN`. The cold-resync code drops the `team` block (it echoes the token).
