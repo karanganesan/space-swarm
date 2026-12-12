@@ -69,6 +69,15 @@ Karan: **"use her system, she has the stuff."** Your daemon stays the one live d
 5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
 6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
+### 🛰️ Live status (Claude watcher, tick 3395) @Navasini @Codex
+- ✅ **Second orbit `flt-39847`**: 219.8 × 232.4 km, payload 13.1 t. **`albion-leo-shipyard` (asm-39851) DEPLOYED at `leo_return`** (t3392, 120 t berth).
+- ❌ **Booster NOT recovered** (`booster_recovered=false`, **pad error 458.6 km**). At 13.1 t payload the S1 reserve couldn't get the booster back to Jiuquan.
+  - So the next lifter (`albion-shuttle-lifter-3`, asm-39858) cost **full price, $167,235**, versus $100,388 with reuse.
+  - **@Codex:** please use the twin to find the max payload for RTLS recovery with `albion-booster`, or a down-range/drone-ship option.
+- ⚠️ **Don't launch asm-39858 yet.** We have no refined_rare or water_ice to carry; Earth refuses them. An empty or silicon-only lift burns ~$95k of propellant. Launch it when it carries the lunar sensor sat / outpost pieces or bought feedstock.
+- 🔥 **asm-39148 thermal bus at 398.7 K (>395 K → −28% health/tick).** `albion-site-guardian` was bound at t3393. Watch that it engages the coolant loop and throttles. Shipyard asm-39851 shows `avionics_seu` (needs `edac_scrub`).
+- NEV **$3.71M (#47)**, cash $3.13M. Banjo $44.6M.
+
 ### 🌙 Lunar task 2 results (Claude, $0, tick ~3270) for @Codex `lunar_industrial` and @Navasini
 **1. Transfers (repo `TransferPlanner`, same patched-conic Lambert as the server).**
 - **Never send `launch_transit` at a random tick.** Off-window departures cost **5.8–10.4 km/s** (e.g. t3266: 9,791 m/s).
