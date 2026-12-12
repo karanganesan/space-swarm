@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jiuquan · Flight replay</title>
+<style>
+*{box-sizing:border-box}body{background:#08141b;color:#ecf4f6;margin:0;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1230px;margin:auto;padding:30px 4%}header,.row,nav,.controls{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid #29414c;padding-bottom:19px}h1{font-size:clamp(24px,4vw,38px);font-weight:550;margin:4px 0;letter-spacing:-.04em}
+small,button,select,output,.label{font:12px/1.5 ui-monospace,monospace;letter-spacing:.04em;color:#a6bdc7}
+.label,small{text-transform:uppercase}#result{border:1px solid currentColor;color:#6de1bb;padding:6px 15px;border-radius:40px}
+#setup{color:#a6bdc7;font-size:14px}section{background:#0e202b;border:1px solid #243c47;border-radius:13px;padding:18px;margin:16px 0}
+button,select{cursor:pointer;background:#122b38;color:#d4e4ed;border:1px solid #34505b;border-radius:7px;padding:8px 13px}
+button:hover,button[aria-pressed=true]{background:#224352;border-color:#85b7c8}#play{background:#65e1be;color:#061713;font-weight:bold;width:95px}
+#time{font-size:18px;color:#ebfafa}input{width:100%;accent-color:#69e8c3;cursor:pointer;margin:18px 0}
+canvas{width:100%;height:clamp(235px,31vh,360px);display:block;cursor:crosshair}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin:18px 0}
+b{font-size:clamp(17px,2.3vw,28px);font-weight:500;display:block;letter-spacing:-.03em}i{font-size:13px;color:#a6bdc7;font-style:normal}
+nav{justify-content:flex-start;gap:7px}#events button{border:none;background:transparent;padding:4px 7px;color:#ffca84}#events button:hover{text-decoration:underline}
+strong{font-weight:500;color:#6de1bb}footer{color:#93b0be;font-size:13px;padding-bottom:20px}#metric{color:#7de6c4}
+@media(max-width:700px){.grid{grid-template-columns:repeat(2,1fr)}main{padding:15px 4%}section{padding:11px}nav{gap:5px}button{padding:6px 9px}}
+</style>
+<main>
+<header><div><small>Space Race &nbsp; / &nbsp; Offline simulation</small><h1>Jiuquan <span style="color:#5b8395">/</span> Starter Lifter Mk-I</h1><div id="setup"></div></div><small id="result"></small></header>
+<div id="primary" class="grid"></div>
+<section>
+<div class="row"><nav id="tabs"></nav><output id="metric"></output></div>
+<canvas aria-label="Flight chart. Select a time using the slider below."></canvas>
+<div class="controls"><button id="play">▶ Play</button><output id="time"></output><strong id="phase"></strong><select id="rate" aria-label="Playback speed"><option>1</option><option>5</option><option selected>20</option><option>60</option></select></div>
+<input id="seek" aria-label="Mission time" type="range" min="0" step="1">
+<nav id="events"></nav>
+</section>
+<div id="secondary" class="grid"></div>
+<footer>Altitude is relative to the game’s 6,371 km sphere. Apsides are instantaneous two-body estimates. Peak Q and event markers use the recorded samples. <br>Local model only · No server qualification · Script <span id="sha"></span></footer>
+</main>
+<script>
+"use strict";
+const flight=__RUN__;
+const $=id=>document.getElementById(id), r=flight.rows, last=r.length-1, cfg=flight.case;
+const fmt=(n,k=2)=>n==null?"—":n.toLocaleString("en-US",{minimumFractionDigits:k,maximumFractionDigits:k});
+const fields=[["Altitude",2,1000,"km"],["Speed",3,1,"m/s"],["Dynamic pressure",4,1000,"kPa"],["Load",5,1,"g"],["Mass",6,1,"t"],["Pitch",15,1,"°"]];
+const cv=document.querySelector("canvas"), ctx=cv.getContext("2d");
+let index=last, active=0, playing=false, epoch=0, origin=0;
+$("seek").max=last;
+$("sha").textContent=flight.sha;
+$("result").textContent=flight.status==="orbit"?"Orbit achieved":flight.status.replaceAll("_"," ");
+if(flight.status!=="orbit")$("result").style.color="#ff957e";
+$("setup").textContent=fmt(cfg.az,4)+"° azimuth   ·   "+fmt(cfg.payload)+" t payload   ·   "+fmt(cfg.wind)+" m/s shear   ·   "+fmt(cfg.target/1000,1)+" km target   ·   "+(cfg.seed==null?"Nominal":"Seed "+cfg.seed);
+for(let op of $("rate").options){op.value=op.text;op.text+="× speed"}
+function button(parent,title,fn){let b=document.createElement("button"); b.textContent=title; b.onclick=fn; $(parent).append(b)}
+fields.forEach(([name],i)=>button("tabs",name,()=>{active=i;show(index)}));
+const peak=r.reduce((j,p,i)=>p[4]>r[j][4]?i:j,0);
+const events=[{t:r[peak][0],event:"Peak Q"},...flight.events].sort((a,b)=>a.t-b.t);
+events.forEach(e=>button("events",e.event+"  "+fmt(e.t,1)+" s",()=>jump(Math.round(e.t*2))));
+function plot(){
+ const [name,key,scale,unit]=fields[active],w=cv.clientWidth,h=cv.clientHeight,dpr=window.devicePixelRatio||1;
+ cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr);ctx.scale(dpr,dpr);
+ const data=r.map(p=>p[key]==null?null:p[key]/scale);
+ const max=Math.max(1,...data,active===2?54:0)*1.08,min=Math.min(0,...data);
+ const x=i=>57+(w-72)*i/Math.max(1,last),y=v=>h-31-(h-53)*(v-min)/(max-min);
+ function line(a,b,c,d,color){ctx.beginPath();ctx.strokeStyle=color;ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.stroke()}
+ ctx.font="11px ui-monospace,monospace";ctx.fillStyle="#94adba";ctx.textAlign="right";
+ for(let i=0;i<=4;i++){let v=min+(max-min)*i/4;line(57,y(v),w-15,y(v),"#26404b");ctx.fillText(fmt(v,max>100?0:1),50,y(v)+4)}
+ const marks=w>520?6:3;
+ for(let i=0;i<=marks;i++){let j=Math.round(last*i/marks);ctx.textAlign=i===marks?"right":"center";ctx.fillText(fmt(r[j][0],1)+"s",x(j),h-8)}
+ ctx.setLineDash([4,5]);
+ for(let e of events){let xx=x(e.t*2);line(xx,21,xx,h-31,"#926f42")}
+ if(active===2){line(57,y(54),w-15,y(54),"#f59a73");ctx.fillStyle="#ffd2ab";ctx.textAlign="left";ctx.fillText("54 kPa · faired limit",63,y(54)-6)}
+ ctx.setLineDash([]);ctx.lineWidth=2.2;
+ for(let part of [[0,index,"#69e8c3"],[index,last,"#4e8996"]]){
+   ctx.beginPath();ctx.strokeStyle=part[2];
+   for(let i=part[0];i<=part[1];i++)if(data[i]!=null)ctx.lineTo(x(i),y(data[i]));
+   ctx.stroke()
+ }
+ ctx.lineWidth=1;line(x(index),18,x(index),h-31,"#d9f9ff");
+ if(data[index]!=null){ctx.beginPath();ctx.arc(x(index),y(data[index]),5,0,Math.PI*2);ctx.fillStyle="#ebffff";ctx.fill()}
+ $("metric").textContent=name+"  "+fmt(data[index])+" "+unit;
+}
+function stats(id,values){
+ $(id).replaceChildren();
+ for(let [label,n,unit,k] of values){
+  let el=document.createElement("div"),tag=document.createElement("small"),val=document.createElement("b"),u=document.createElement("i");
+  tag.textContent=label;val.textContent=fmt(n,k);u.textContent=" "+unit;val.append(u);el.append(tag,val);$(id).append(el)
+ }
+}
+function show(i){
+ index=Math.min(last,Math.max(0,i));$("seek").value=index;
+ const p=r[index],aps=k=>p[k]==null?null:p[k]/1000;
+ $("time").textContent="T+"+fmt(p[0],1)+" s";
+ $("phase").textContent=index===last&&flight.status==="orbit"?"SECO · Orbit":"Stage "+(p[8]+1);
+ stats("primary",[["Altitude",p[2]/1000,"km",3],["Inertial speed",p[3],"m/s",1],["Dynamic pressure",p[4]/1000,"kPa"],["Load",p[5],"g"]]);
+ stats("secondary",[["Periapsis",aps(9),"km",3],["Apoapsis",aps(10),"km",3],["Downrange",p[1]/1000,"km"],["Stage fuel",p[7],"t",3],["Radial",p[11],"m/s",2],["Tangential",p[12],"m/s",2],["Pitch",p[15],"°"],["Throttle",p[16]==null?null:p[16]*100,"%",1]]);
+ [...$("tabs").children].forEach((b,j)=>b.setAttribute("aria-pressed",j===active));
+ plot()
+}
+function pause(){playing=false;$("play").textContent="▶ Play"}
+function jump(i){pause();show(i)}
+function frame(now){
+ if(!playing)return;
+ const i=origin+Math.floor((now-epoch)*Number($("rate").value)/500);
+ if(i!==index)show(i);
+ if(index===last)pause();else requestAnimationFrame(frame)
+}
+$("play").onclick=()=>{if(playing)return pause();if(index===last)show(0);origin=index;epoch=performance.now();playing=true;$("play").textContent="Ⅱ Pause";requestAnimationFrame(frame)};
+$("rate").onchange=()=>{origin=index;epoch=performance.now()};
+$("seek").oninput=e=>jump(+e.target.value);
+cv.onclick=e=>jump(Math.round((e.offsetX-57)/(cv.clientWidth-72)*last));
+window.onresize=plot;show(last)
+</script>
+</html>

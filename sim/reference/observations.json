@@ -1,0 +1,265 @@
+{
+  "spaceport_id": "earth_jiuquan",
+  "collected_utc": "2026-12-12",
+  "source": "MCP poll_company_stream, telemetry_pulse.data.home_weather",
+  "windows_inclusive": [
+    [
+      800,
+      816
+    ],
+    [
+      812,
+      828
+    ]
+  ],
+  "whoami_ticks": [
+    816,
+    827
+  ],
+  "flight_playback_count": 0,
+  "latest_assembly_fields": {
+    "tick": 828,
+    "fields": {
+      "assembly_id": "asm_starter_lifter_1",
+      "fuel_t": 0.0,
+      "has_fault": false,
+      "health": 1.0,
+      "in_transit": false,
+      "node_id": "earth_jiuquan"
+    }
+  },
+  "weather": [
+    {
+      "tick": 800,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 801,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 802,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 803,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 804,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 805,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 806,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 807,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 808,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 809,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 810,
+      "clearance": "clear",
+      "cloud_cover": 0.04488712233013973,
+      "lightning_risk": 0.01221313976633157,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 7.075958618140202
+    },
+    {
+      "tick": 811,
+      "clearance": "clear",
+      "cloud_cover": 0.07959403086728353,
+      "lightning_risk": 0.05990915531276754,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 10.41873667022367
+    },
+    {
+      "tick": 812,
+      "clearance": "clear",
+      "cloud_cover": 0.12943585749834338,
+      "lightning_risk": 0.12840435232271227,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 15.219226577290662
+    },
+    {
+      "tick": 813,
+      "clearance": "clear",
+      "cloud_cover": 0.18414304670086584,
+      "lightning_risk": 0.20358578036355332,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 20.488321379026047
+    },
+    {
+      "tick": 814,
+      "clearance": "caution",
+      "cloud_cover": 0.23531666951469585,
+      "lightning_risk": 0.2739112000615863,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 25.41708255072751
+    },
+    {
+      "tick": 815,
+      "clearance": "caution",
+      "cloud_cover": 0.27644251245225654,
+      "lightning_risk": 0.33042844480584,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 29.37809696945578
+    },
+    {
+      "tick": 816,
+      "clearance": "caution",
+      "cloud_cover": 0.3028968527554764,
+      "lightning_risk": 0.3667833574026425,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 31.92603315493627
+    },
+    {
+      "tick": 817,
+      "clearance": "caution",
+      "cloud_cover": 0.31194406715241135,
+      "lightning_risk": 0.37921650390620776,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 32.7974109581826
+    },
+    {
+      "tick": 818,
+      "clearance": "caution",
+      "cloud_cover": 0.3027261801836217,
+      "lightning_risk": 0.3665488103921584,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 31.909594913925034
+    },
+    {
+      "tick": 819,
+      "clearance": "caution",
+      "cloud_cover": 0.27624441856641246,
+      "lightning_risk": 0.33015621401787565,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 29.35901765868563
+    },
+    {
+      "tick": 820,
+      "clearance": "caution",
+      "cloud_cover": 0.2353327998876034,
+      "lightning_risk": 0.2739333672481609,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 25.41863613930109
+    },
+    {
+      "tick": 821,
+      "clearance": "clear",
+      "cloud_cover": 0.1846237471258393,
+      "lightning_risk": 0.20424638356646244,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 20.534619793317503
+    },
+    {
+      "tick": 822,
+      "clearance": "clear",
+      "cloud_cover": 0.13050568509317856,
+      "lightning_risk": 0.12987456432792893,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 15.322266472062651
+    },
+    {
+      "tick": 823,
+      "clearance": "clear",
+      "cloud_cover": 0.08107254087859792,
+      "lightning_risk": 0.061940999676253335,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 10.561138601825212
+    },
+    {
+      "tick": 824,
+      "clearance": "clear",
+      "cloud_cover": 0.046065037842359574,
+      "lightning_risk": 0.013831891736795866,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 7.189408945104448
+    },
+    {
+      "tick": 825,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 826,
+      "clearance": "clear",
+      "cloud_cover": 0.03599999999999999,
+      "lightning_risk": 0.0,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.22
+    },
+    {
+      "tick": 827,
+      "clearance": "clear",
+      "cloud_cover": 0.03672245791608227,
+      "lightning_risk": 0.0005446200098983769,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.280012319318199
+    },
+    {
+      "tick": 828,
+      "clearance": "clear",
+      "cloud_cover": 0.04145251072006994,
+      "lightning_risk": 0.004110338299618393,
+      "next_clear_eta_ticks": 0,
+      "wind_shear_ms": 6.672923010648376
+    }
+  ]
+}
