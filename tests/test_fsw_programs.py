@@ -477,3 +477,22 @@ def test_docking_crew_dragon_vx_gate_close_abort_align_gate_and_deadband():
                                            mean_motion_rad_s=0.0001),
                     {"mode": "hold", "side": 1.0, "aligned": 0})
     assert cmd_db["thrust_x"] == 0.0 and cmd_db["thrust_y"] == 0.0
+
+
+def test_site_guardian_eclipse_power_budget_and_bakeout_deferral():
+    # Deep 22-tick lunar night: tight battery rations duty to 0.0 and defers 25 kW bakeout while halting drill
+    cmd, _ = run("albion-site-guardian", {
+        "solar_flux": 0.0, "ticks_to_lighting_change": 22, "env_temp_k": 100.0, "bus_temp_k": 280.0,
+        "battery_pct": 0.90, "battery_kwh": 1530.0, "battery_cap_kwh": 1700.0,
+        "base_draw_kw": 4.5, "full_duty_draw_kw": 28.0, "nuclear_gen_kw": 0.0,
+        "auger_glaze_mm": 1.2, "solar_dust_coat": 0.5,
+    })
+    assert cmd["duty_cycle"] == 0.0
+    assert cmd["drill_rpm"] == 0.0 and "bakeout_kw" not in cmd and "eds_dust_sweep_kw" not in cmd
+    # In sunlight, bakeout fires normally to clear auger glaze
+    cmd_sun, _ = run("albion-site-guardian", {
+        "solar_flux": 1.0, "ticks_to_lighting_change": 12, "bus_temp_k": 290.0,
+        "battery_pct": 0.85, "battery_kwh": 1445.0, "base_draw_kw": 4.5, "full_duty_draw_kw": 28.0,
+        "auger_glaze_mm": 1.2,
+    })
+    assert cmd_sun["drill_rpm"] == 0.0 and cmd_sun["bakeout_kw"] == 25.0
