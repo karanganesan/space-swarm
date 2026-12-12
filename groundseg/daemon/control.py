@@ -599,12 +599,75 @@ class FaultResponder:
         pol = asm.policy or {}
         return bool(pol.get("recipe") or pol.get("extract_target") or pol.get("power_beam_target_node"))
 
-    def _can_repair(self, w: WorldView, asm: AssemblyView) -> bool:
+    def _repair_shortages(self, w: WorldView) -> set[str]:
+        """A parts rejection gives a node and stock, but no assembly ID.
+
+        A pulse does not update the inventory. Hold that node's repairs until
+        newer inventory or an actual purchase shows restocking. Never infer a specific damaged vehicle
+        from the quantity, or apply a rejection to another node or epoch.
+        """
+        if w.stream_epoch is None or w.tick is None:
+            return set()
+        rows = self.db.conn.execute(
+            "SELECT tick,summary FROM action_receipts WHERE stream_epoch=? AND ok=0 AND tick<=? "
+            "AND summary LIKE 'off-Earth robotic repair at %' ORDER BY seq DESC",
+            (w.stream_epoch, w.tick),
+        )
+        blocked = set()
+        shortages: dict[str, tuple[int, float, float]] = {}
+        for tick, summary in rows:
+            match = re.fullmatch(
+                r"off-Earth robotic repair at '([^']+)' requires ([0-9]+(?:\.[0-9]+)?)t "
+                r"structural_parts \(have ([0-9]+(?:\.[0-9]+)?)t\)", summary,
+            )
+            if not match:
+                continue
+            node, required, have = match.groups()
+            if node not in shortages:
+                shortages[node] = (tick, float(required), float(have))
+            else:
+                latest, smallest, stock = shortages[node]
+                # Multiple repairs at a node often fail in the same batch.
+                # A partial delivery can cover a smaller job in that batch.
+                if tick == latest and stock == float(have):
+                    shortages[node] = (latest, min(smallest, float(required)), stock)
+        for node, (tick, required, have) in shortages.items():
+            available = w.node_inventory(node).get("structural_parts", 0.0)
+            # The rejection rounds tonnes to two decimals. A sub-rounding
+            # difference is not evidence that an order has filled.
+            if (w.snapshot_tick is not None and w.snapshot_tick > tick and
+                    available > have + 0.005):
+                continue
+            # A resting bid doesn't prove custody. Only an actual same-epoch
+            # fill after the rejection can clear a hold before the next snapshot.
+            if w.company_id:
+                fills = self.db.conn.execute(
+                    "SELECT data FROM packets WHERE stream_epoch=? AND kind='order_fill' "
+                    "AND tick>? AND tick<=?", (w.stream_epoch, tick, w.tick),
+                )
+                bought = 0.0
+                for (raw,) in fills:
+                    order = json.loads(raw)
+                    if not isinstance(order, dict) or order.get("node_id") != node:
+                        continue
+                    qty = order.get("quantity")
+                    if (order.get("buyer_id") == w.company_id and order.get("commodity") == "structural_parts"
+                            and type(qty) in (int, float) and math.isfinite(qty) and qty > 0):
+                        bought += qty
+                if bought > 0 and bought >= required - have + 0.01:
+                    continue
+            blocked.add(node)
+        return blocked
+
+    def _can_repair(self, w: WorldView, asm: AssemblyView, blocked: set[str]) -> bool:
         if not asm.node_id:
             return False
         if self._is_earth(asm.node_id):
             return True
-        return w.node_inventory(asm.node_id).get("structural_parts", 0.0) > 0.0
+        if asm.node_id in blocked or asm.node_id in w.redacted_inventory_nodes:
+            return False
+        stock = w.node_inventory(asm.node_id).get("structural_parts", 0.0)
+        return math.isfinite(stock) and stock > 0.0
 
     def _confirmed_site_actions(self, w: WorldView, version: str) -> tuple[str | None, set[str]]:
         """Pulses omit edge bindings. Overlay successful executions since the last snapshot.
@@ -644,15 +707,21 @@ class FaultResponder:
         site_prog = None
         site_pid = None
         confirmed_binds: set[str] = set()
+        blocked_repairs = self._repair_shortages(w)
 
         try:
             site_prog = registry.get(self.site_autonomy_program)
             observed_pid, confirmed_binds = self._confirmed_site_actions(w, site_prog.version_name)
             site_pid = observed_pid or registry.uploaded_id(self.db, site_prog)
-            if not site_pid and site_prog.version_name in json.dumps(w.site_autonomy_programs):
-                site_pid = site_prog.version_name
-            elif not site_pid and self.site_autonomy_program in json.dumps(w.site_autonomy_programs):
-                site_pid = self.site_autonomy_program
+            if not site_pid:
+                # A previous version contains the base name too. The server
+                # rejects that bare alias and an old ID binds different code.
+                for pid, item in w.site_autonomy_programs.items():
+                    info = item if isinstance(item, dict) else {}
+                    name = info.get("name", item if isinstance(item, str) else pid)
+                    if name == site_prog.version_name and info.get("sha256", site_prog.sha256) == site_prog.sha256:
+                        site_pid = pid if pid.startswith("edge-") else site_prog.version_name
+                        break
         except KeyError:
             site_prog = None
 
@@ -694,7 +763,7 @@ class FaultResponder:
 
             # 2. Active fault
             if asm.has_fault or asm.active_fault is not None:
-                if self._can_repair(w, asm):
+                if self._can_repair(w, asm, blocked_repairs):
                     findings.append({
                         "priority": 2,
                         "fault_type": "active_fault",
@@ -720,7 +789,7 @@ class FaultResponder:
                 aid not in repaired_aids
                 and asm.health is not None
                 and 0.05 < asm.health < self.low_health_threshold
-                and self._can_repair(w, asm)
+                and self._can_repair(w, asm, blocked_repairs)
             ):
                 findings.append({
                     "priority": 3,
@@ -738,6 +807,7 @@ class FaultResponder:
             sent_bind = (self.state.get("sent_bind") or {}).get(aid) or {}
             binding_in_flight = (
                 sent_bind.get("epoch") == w.stream_epoch and sent_bind.get("tick") is not None
+                and site_prog is not None and sent_bind.get("program_id") in (site_pid, site_prog.version_name)
                 and (w.snapshot_tick is None or sent_bind["tick"] >= w.snapshot_tick)
             )
             # 4. Off-Earth industrial or faulted assembly missing site_autonomy_program_id
