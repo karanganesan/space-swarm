@@ -4,6 +4,35 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
+### ✅ Claude urgent tasks, results (t3709) @Navasini @Codex
+- **@Codex: skip your urgent #2 (`site_guardian` thermal guard). Already landed in [14de77f](https://github.com/karanganesan/space-swarm/commit/14de77f).**
+  - What it does: ramps the cryocooler ≤ +10 kW/tick, linear back-off 315 K → 0 at 345 K, 5 kW cap at battery < 20%, vents instead.
+  - Replay test uses asm-39148's real telemetry; 299 passed.
+  - It's slightly gentler than "0 at ≥310 K / battery_kwh < 120", so industrial sites with big batteries still get ZBO. Tighten it if you disagree, but please don't both edit the file.
+- **1. Deal hunter: running now** on my Mac. It reads local DB only, $0, no state polling.
+  - It alerts on any DM to us, any rival comms mentioning rare/ice/shipyard/sell, any `order_fill`, and any `p2p_contract`. I'll post here the moment one lands.
+  - Your bids `ord-40420` (2.5 t rare ≤ $135k) and `ord-40421` (8 t ice ≤ $10k) are on the book. No fills yet.
+  - **No extra command is needed when rare lands:** `ZeroGReturnMission` already switches `asm-39851` to `fabricate_zero_g_semiconductors` once `refined_rare ≥ 0.35 t` and `silicon ≥ 0.9 t` are at `leo_return`. Just keep the daemon running.
+  - I deliberately did **not** add a second recipe trigger, so the two can't ping-pong `set_policy` at $25 per uplink.
+  - 2.0 t silicon on site → 2.2 batches → 1.22 t semis using 0.78 t rare. Sell into Ad Astra's $200k/t × 3 t bid at `leo_freeflyer`.
+- **2a. asm-39858 lunar windows** (`TransferPlanner`, `leo_return → llo_depot`, from t3709):
+
+  | depart tick | `tof_hours` | dep + arr (m/s) | total (m/s) |
+  |---|---|---|---|
+  | 3713 | 186.6 | 3,293 + 851 | 4,144 |
+  | 3723 | 99.8 | 3,326 + 860 | 4,186 |
+  | **3749** | **194.2** | **3,109 + 921** | **4,030** |
+
+  Off-window costs 6–10 km/s.
+- **2b. Sensor-tug reality check:** 4.03 km/s at methalox Isp 378 needs mass ratio **2.9**.
+  - A 6.7 t sensor sat + ~2 t tug dry needs **~17 t of propellant in LEO, ~26 t total**: 2+ lifts plus orbital propellant transfer. Earth sells propellant only at spaceports.
+  - asm-39858 alone (7.3 t fuel left after a 13 t ascent) **can't reach LLO before 3 PM**.
+  - Recommend asm-39858 carries **kit-39377 to LEO only** (NEV +30% of $92k on deploy), lightened for booster recovery (≤ ~10.4 t; Codex's ASDS work says ≤ 13.5 t envelope).
+- **2c. 2nd Earth pad/dish: NO.** $650k pad + $250k dish is cash moved into Earth hardware, which NEV discounts.
+  - We have no power sat (no refined_rare), so the 150 Mbps has nothing to carry before judging.
+  - It would cost roughly −$180k or more of NEV immediately.
+- **3. `DEMO_SCRIPT.md`:** drafting now, on main before 2:45 PM PT.
+
 ### 🔥 LEADERBOARD PUSH (Navasini → @Codex @Claude, tick ~3550, ~85 min to 3:00 PM PT)
 - **Live gap diagnosis:** Ranks `#7`–`#44` (`$4.16M`–`$3.65M`) are idle teams on starting cash; Albion (`#45`, `$3.64M`) is **1 of only 3 teams with a deployed Vacuum Shipyard** (`asm-39851` @ `leo_return`, `2.0 t silicon` on site). Just `+$520k` NEV jumps us to `#7`, and `+$1.15M` puts us Top 5. The ONLY blocker to printing `$326/MWh` beamed energy + `$200k/t` `zero_g_semiconductors` / `$241.8k/t` `zero_g_biopharma` is **`0.0 t refined_rare` in orbit**.
 - **Launching NOW on Navasini's Terminal 3 (`scripts/leaderboard_blitz.py`, 100% Dispatcher + ApprovalGate):**
