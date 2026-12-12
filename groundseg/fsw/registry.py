@@ -10,13 +10,16 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from .. import actions as A
 from ..db import GroundDB
-from ..twin.vm import LintReport, lint
+from ..twin.vm import LintReport, VmCompileError, VmProgram, VmRuntimeError, lint
+from .contract import FLIGHT_KEYS, check_command
 
 FSW_DIR = Path(__file__).resolve().parent
 MANIFEST = FSW_DIR / "manifest.json"
@@ -58,7 +61,10 @@ class FswProgram:
 
 def strip_docstrings(source: str) -> str:
     """Remove module/function docstrings (the VM grammar has no use for them)."""
-    tree = ast.parse(source)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
     drop: set[int] = set()
     for node in [tree, *[n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]]:
         body = node.body
@@ -74,21 +80,105 @@ def strip_docstrings(source: str) -> str:
     return out
 
 
-def load_manifest() -> list[FswProgram]:
-    m = json.loads(MANIFEST.read_text())
+def _resolve_program_path(manifest_path: Path, rel_file: str) -> Path:
+    p = Path(rel_file)
+    if p.is_absolute():
+        return p
+    cand = manifest_path.resolve().parent / rel_file
+    if cand.exists():
+        return cand
+    return FSW_DIR / rel_file
+
+
+def load_manifest(manifest_path: Path | None = None) -> list[FswProgram]:
+    target = Path(manifest_path) if manifest_path is not None else MANIFEST
+    m = json.loads(target.read_text())
     progs = []
     for p in m["programs"]:
-        path = FSW_DIR / p["file"]
+        path = _resolve_program_path(target, p["file"])
         progs.append(FswProgram(p["name"], p.get("kind", "flight"), p.get("phase"), p.get("entry", "step"), path,
                                 bool(p.get("qualified")), p.get("notes", ""), strip_docstrings(path.read_text())))
     return progs
 
 
-def get(name: str) -> FswProgram:
-    for p in load_manifest():
+def get(name: str, manifest_path: Path | None = None) -> FswProgram:
+    for p in load_manifest(manifest_path):
         if p.name == name or p.version_name == name:
             return p
     raise KeyError(f"no program {name!r} in manifest")
+
+
+def programs_by_phase(phase: str, manifest_path: Path | None = None) -> list[FswProgram]:
+    """Return all manifest programs matching a flight phase."""
+    return [p for p in load_manifest(manifest_path) if p.phase == phase]
+
+
+def site_programs(manifest_path: Path | None = None) -> list[FswProgram]:
+    """Return all site autonomy programs in the manifest."""
+    return [p for p in load_manifest(manifest_path) if p.kind == "site"]
+
+
+def set_qualified(name: str, qualified: bool, manifest_path: Path | None = None) -> FswProgram:
+    """Atomically update `"qualified"` for `name` in manifest.json and return the updated FswProgram."""
+    target = Path(manifest_path) if manifest_path is not None else MANIFEST
+    data = json.loads(target.read_text())
+    programs = data.get("programs", [])
+    matched_name: str | None = None
+    for entry in programs:
+        if entry.get("name") == name:
+            entry["qualified"] = bool(qualified)
+            matched_name = entry["name"]
+            break
+    if matched_name is None:
+        for entry, prog in zip(programs, load_manifest(target)):
+            if prog.version_name == name:
+                entry["qualified"] = bool(qualified)
+                matched_name = entry["name"]
+                break
+    if matched_name is None:
+        raise KeyError(f"no program {name!r} in manifest")
+
+    rendered = json.dumps(data, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(rendered)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return get(matched_name, manifest_path=target)
+
+
+def check_all_contracts(manifest_path: Path | None = None) -> dict[str, list[str]]:
+    """Verify every manifest program passes VM lint and contract.check_command() on empty {} telemetry.
+
+    Returns `{program_name: [errors...]}` for failing programs; `{}` means all passed.
+    """
+    failures: dict[str, list[str]] = {}
+    for prog in load_manifest(manifest_path):
+        errs: list[str] = []
+        rep = prog.lint()
+        if not rep.ok:
+            errs.extend(f"lint: {e}" for e in rep.errors)
+        else:
+            try:
+                vm = VmProgram(prog.source, prog.entry)
+                cmd = vm({}, {})
+            except (VmCompileError, VmRuntimeError) as exc:
+                errs.append(f"runtime: {exc}")
+            else:
+                phase_key = "site" if prog.kind == "site" else (prog.phase or "")
+                if phase_key != "site" and phase_key not in FLIGHT_KEYS:
+                    errs.append(f"contract: unknown phase {phase_key!r}")
+                else:
+                    errs.extend(f"contract: {e}" for e in check_command(phase_key, cmd))
+        if errs:
+            failures[prog.name] = errs
+    return failures
 
 
 def record(db: GroundDB, prog: FswProgram, twin_report: dict | None = None) -> None:

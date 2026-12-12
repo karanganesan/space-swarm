@@ -9,6 +9,7 @@ WAL mode lets the control daemon read while the ingestor writes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -159,6 +160,22 @@ CREATE TABLE IF NOT EXISTS fsw_programs (
   source TEXT NOT NULL, lint_ok INTEGER, twin_report TEXT, created_at REAL NOT NULL,
   uploaded_program_id TEXT, uploaded_tick INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS comms (
+  id TEXT PRIMARY KEY, tick INTEGER, sender_id TEXT, topic TEXT, body TEXT, data TEXT
+);
+CREATE INDEX IF NOT EXISTS comms_tick ON comms(tick);
+
+CREATE TABLE IF NOT EXISTS p2p_contracts (
+  id TEXT PRIMARY KEY, status TEXT, updated_tick INTEGER, data TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hitl_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, program_name TEXT, sha256 TEXT,
+  stand TEXT, phase_or_scenario TEXT, fee_usd REAL, outcome TEXT, diagnostic TEXT,
+  data TEXT NOT NULL, at_wall REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hitl_runs_prog ON hitl_runs(program_name, at_wall);
 """
 
 
@@ -262,6 +279,125 @@ class GroundDB:
         with self.tx() as c:
             c.execute("INSERT OR REPLACE INTO market_snapshots(tick,kind,data,at_wall) VALUES(?,?,?,?)",
                       (tick, kind, json.dumps(data), time.time()))
+
+    def latest_market_snapshot(self, kind: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data FROM market_snapshots WHERE kind=? ORDER BY tick DESC LIMIT 1", (kind,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def market_history(self, kind: str, limit: int = 50) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT tick, data, at_wall FROM market_snapshots WHERE kind=? ORDER BY tick DESC LIMIT ?",
+            (kind, int(limit)),
+        ).fetchall()
+        return [{"tick": r["tick"], "at_wall": r["at_wall"], "data": json.loads(r["data"])} for r in rows]
+
+    def save_comms(self, messages: Any) -> int:
+        """Persist public broadcast comms idempotently. Accepts list[dict] or endpoint payload dict."""
+        if isinstance(messages, dict):
+            items = messages.get("messages")
+            if items is None:
+                items = messages.get("comms")
+            if items is None:
+                items = []
+        else:
+            items = list(messages or [])
+        saved = 0
+        with self.tx() as c:
+            for m in items:
+                if not isinstance(m, dict):
+                    continue
+                mid = m.get("id")
+                if not mid:
+                    raw = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
+                    mid = f"comm-{hashlib.sha256(raw).hexdigest()[:16]}"
+                c.execute(
+                    "INSERT OR REPLACE INTO comms(id,tick,sender_id,topic,body,data) VALUES(?,?,?,?,?,?)",
+                    (str(mid), m.get("tick"), m.get("sender_id"), m.get("topic"), m.get("body"),
+                     json.dumps(m, separators=(",", ":"))),
+                )
+                saved += 1
+        return saved
+
+    def save_p2p_contracts(self, contracts: Any, tick: int) -> int:
+        """Upsert bilateral P2P contracts. Accepts list[dict], wrapper dict, or {id: contract} map."""
+        if isinstance(contracts, dict):
+            if "contracts" in contracts and isinstance(contracts["contracts"], list):
+                items = contracts["contracts"]
+            elif "p2p_contracts" in contracts and isinstance(contracts["p2p_contracts"], list):
+                items = contracts["p2p_contracts"]
+            else:
+                items = [
+                    ({"id": k, **v} if isinstance(v, dict) and "id" not in v else v)
+                    for k, v in contracts.items()
+                    if isinstance(v, dict)
+                ]
+        else:
+            items = list(contracts or [])
+        saved = 0
+        with self.tx() as c:
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                cid = item.get("id") or item.get("contract_id")
+                if not cid:
+                    continue
+                c.execute(
+                    "INSERT OR REPLACE INTO p2p_contracts(id,status,updated_tick,data) VALUES(?,?,?,?)",
+                    (str(cid), item.get("status"), int(tick), json.dumps(item, separators=(",", ":"))),
+                )
+                saved += 1
+        return saved
+
+    def record_hitl_run(self, program_name: str, sha256: str | None, stand: str,
+                        phase_or_scenario: str, fee_usd: float, outcome: str,
+                        diagnostic: str | None = None, data: Any = None) -> int:
+        """Record a metered HITL flight or autonomy test-stand run; returns inserted row id."""
+        payload = json.dumps(data if data is not None else {}, separators=(",", ":"))
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO hitl_runs(program_name,sha256,stand,phase_or_scenario,fee_usd,outcome,"
+                "diagnostic,data,at_wall) VALUES(?,?,?,?,?,?,?,?,?)",
+                (program_name, sha256, stand, phase_or_scenario, float(fee_usd), outcome,
+                 diagnostic, payload, time.time()),
+            )
+            return int(cur.lastrowid)
+
+    def pending_queued_commands(self, current_tick: int | None = None) -> list[dict]:
+        """Return store-and-forward queued commands not yet past their execution tick."""
+        if current_tick is None:
+            row = self.conn.execute("SELECT MAX(tick) FROM telemetry_pulses").fetchone()
+            current_tick = row[0] if row and row[0] is not None else None
+        if current_tick is None:
+            rows = self.conn.execute(
+                "SELECT * FROM commands_queued ORDER BY queued_for_pass_tick ASC, queued_tick ASC"
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM commands_queued "
+                "WHERE (execute_tick IS NULL AND (queued_for_pass_tick IS NULL OR queued_for_pass_tick >= ?)) "
+                "   OR execute_tick > ? "
+                "ORDER BY queued_for_pass_tick ASC, queued_tick ASC",
+                (int(current_tick), int(current_tick)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def recent_events(self, stream_epoch: int | None = None, since_seq: int = 0) -> list[dict]:
+        """Return events after `since_seq` for `stream_epoch` (defaults to current epoch if set)."""
+        if stream_epoch is None:
+            stream_epoch = self.cursor()[0]
+        if stream_epoch is None:
+            rows = self.conn.execute(
+                "SELECT * FROM events WHERE seq > ? ORDER BY stream_epoch ASC, seq ASC",
+                (int(since_seq),),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM events WHERE stream_epoch = ? AND seq > ? ORDER BY seq ASC",
+                (int(stream_epoch), int(since_seq)),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def save_state_snapshot(self, tick: int, compact: bool, data: Any) -> None:
         with self.tx() as c:

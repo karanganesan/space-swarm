@@ -13,16 +13,19 @@ endpoint is used only for docs and inspection.
 
 | Subsystem | Path | Status |
 | :-- | :-- | :-- |
-| REST client (auth, gzip, safe-retry policy, idempotency, DSN/HITL metering guards) | `groundseg/client.py` | done |
-| Persistent DB keyed by `(stream_epoch, seq)` + fan-out tables | `groundseg/db.py` | done |
-| Stream ingestor: ticket mint, `hello`, epoch reset, eviction gaps, `stream_lagged` backfill, reconnect backoff, budgeted cold resync, public-market recorder | `groundseg/ingest.py` | done, tested live |
+| REST client (Keep-Alive pooling, auth, gzip, safe-retry policy, idempotency, DSN/HITL guards) | `groundseg/client.py` | done |
+| Persistent DB keyed by `(stream_epoch, seq)` + fan-out, comms, P2P contracts, HITL runs | `groundseg/db.py` | done |
+| Stream ingestor: ticket mint, `hello`, epoch reset, eviction gaps, `stream_lagged` backfill, reconnect backoff, budgeted cold resync, market/comms/contracts recorder | `groundseg/ingest.py` | done, tested live |
 | J2000 Kepler ephemeris (validated against server state vectors) | `groundseg/astro/kepler.py` | done |
-| Lambert solver + porkchop `tof_hours` planner (patched-conic Oberth burns) | `groundseg/astro/lambert.py`, `transfer.py` | done |
+| Lambert solver + porkchop `tof_hours` planner (multi-body Oberth, transfer modes, SEP & vehicle Δv feasibility) | `groundseg/astro/lambert.py`, `transfer.py` | done |
 | Earth launch azimuth solver (corridor, plane-change penalty, rotational assist) | `groundseg/astro/azimuth.py` | done |
-| 48-action validator (from `/v1/schema`, `deny_unknown_fields`) + builders | `groundseg/actions.py` | done |
+| 3-tier ground-station pass & Friis `1/r²` comms/blackout predictor | `groundseg/astro/comms.py` | done |
+| 48-action validator (nested sub-schemas, `deny_unknown_fields`) + all 48 typed builders | `groundseg/actions.py` | done |
 | Onboard VM grammar linter + sandbox | `groundseg/twin/vm.py` | done |
-| Flight software: all 5 flight phases + site autonomy, command-contract checker, versioned upload/bind pipeline | `groundseg/fsw/` | lint + decision-tested, **unqualified** |
-| Control daemon: first-orbit mission state machine, outbox, receipt reconciliation | `groundseg/daemon/` | done, **dry-run by default** |
+| Flight software: all 5 flight phases + site autonomy, contract checker, versioned upload/bind + metered HITL qualification pipeline | `groundseg/fsw/` | lint + decision-tested, **unqualified** |
+| Control daemon: expanded `WorldView`, epoch-safe alerts, light-lag receipt tracking, `FaultResponder`, `FleetScheduler` & multi-mission state machines | `groundseg/daemon/` | done, **dry-run by default** |
+| Economics & strategy: AMM/macro/orderbook analytics, RFP/consortium bidder, revenue ROI (power/compute/zero-G/credit), local dashboard | `groundseg/strategy/` | done |
+| Local `$0` `stdio` JSON-RPC 2.0 MCP server (11 tools + read-only SQL over SQLite) | `groundseg/mcp_server.py` | done |
 | Local 0.5 s RK4 flight twin | `groundseg/twin/` | **deferred** (physics primitives + vehicle model only) |
 
 ## Setup
@@ -41,10 +44,18 @@ gs status                         # $0 handshake + DB cursor + weather + mission
 gs ingest                         # start this FIRST and keep it running: stream history lives only 16 ticks
 gs plan                           # preview every remaining first-orbit step from the DB world view
 gs daemon                         # DRY-RUN: logs + outbox rows, posts nothing
-gs daemon --live --i-understand-live [--allow-unqualified] [--allow-caution] [--expend-booster]
+gs daemon --live --i-understand-live [--fault-responder] [--allow-unqualified] [--allow-caution] [--expend-booster]
 gs azimuth --target leo_return    # launch_azimuth_deg for the home spaceport
-gs transfer --from leo_return --to mars --now 300 --window 2200   # tof_hours + departure tick
-gs fsw lint | list | show NAME
+gs transfer --from leo_return --to mars --now 300 --window 2200 [--mode lambert|fast_burn|low_energy]
+gs comms --node llo_depot         # 3-tier pass window, Friis bandwidth & light-lag prediction
+gs fsw lint | list | show NAME | contracts
+gs qualify flight albion-ascent --blueprint bp_starter_lifter_mk1 --accept-fee 2000 [--promote]
+gs qualify autonomy albion-site-guardian --accept-fee 5250 [--promote]
+gs dashboard [--json]             # local $0 operational dashboard from SQLite
+gs markets [--node N]             # macro demand curves + P2P orderbook depth/spread
+gs rfps                           # open sealed-bid RFPs from SQLite
+gs nev                            # NEV & revenue trend report from SQLite
+gs mcp                            # local $0 stdio JSON-RPC 2.0 MCP server over SQLite
 gs resync --yes                   # one compact cold-recovery snapshot (DSN-metered)
 gs ephem-check                    # ephemeris residuals vs catalog
 ```

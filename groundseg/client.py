@@ -5,16 +5,24 @@ Retry policy (from /docs/protocol §2):
       every GET, POST /v1/company/ws-ticket, POST /v1/company/actions WITH idempotency_key.
   * NEVER retried: actions without idempotency_key, /v1/register, metered test stands.
 
+Transport uses a thread-safe per-host HTTP/1.1 Keep-Alive connection pool
+(`http.client.HTTPSConnection` / `HTTPConnection`) with automatic reconnect on
+closed/stale connections, and falls back to `urllib.request` when `HTTP_PROXY` /
+`HTTPS_PROXY` is active for the target host.
+
 Metered endpoints (/v1/company/telemetry, /v1/company/state, test stands) go through
 explicit methods that require the caller to acknowledge the cost.
 """
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import logging
 import random
 import socket
+import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,6 +36,16 @@ log = logging.getLogger("groundseg.client")
 
 SAFE_RETRY_STATUS = {429, 502, 503, 504}
 BACKOFF_S = (0.35, 0.8, 1.6)
+
+_STALE_CONN_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    http.client.CannotSendRequest,
+    http.client.ResponseNotReady,
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+)
 
 
 class ApiError(Exception):
@@ -54,14 +72,144 @@ class Response:
     headers: dict
 
 
+class _ConnectionPool:
+    """Thread-safe per-(scheme, host, port) HTTP/1.1 Keep-Alive connection pool."""
+
+    def __init__(self, timeout_s: float, max_per_host: int = 8):
+        self.timeout_s = timeout_s
+        self.max_per_host = max_per_host
+        self._lock = threading.Lock()
+        self._pool: dict[tuple[str, str, int], list[http.client.HTTPConnection]] = {}
+        self._ssl_context: ssl.SSLContext | None = None
+
+    def _get_ssl_context(self) -> ssl.SSLContext:
+        if self._ssl_context is None:
+            self._ssl_context = ssl.create_default_context()
+        return self._ssl_context
+
+    def _make(self, scheme: str, host: str, port: int) -> http.client.HTTPConnection:
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=self.timeout_s, context=self._get_ssl_context())
+        return http.client.HTTPConnection(host, port, timeout=self.timeout_s)
+
+    def acquire(self, scheme: str, host: str, port: int) -> tuple[http.client.HTTPConnection, bool]:
+        key = (scheme, host, port)
+        with self._lock:
+            bucket = self._pool.get(key)
+            while bucket:
+                conn = bucket.pop()
+                if conn.sock is not None:
+                    return conn, True
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return self._make(scheme, host, port), False
+
+    def release(self, scheme: str, host: str, port: int, conn: http.client.HTTPConnection, *, keep_alive: bool) -> None:
+        if not keep_alive or conn.sock is None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        key = (scheme, host, port)
+        with self._lock:
+            bucket = self._pool.setdefault(key, [])
+            if len(bucket) < self.max_per_host:
+                bucket.append(conn)
+                return
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close_all(self) -> None:
+        with self._lock:
+            buckets = list(self._pool.values())
+            self._pool.clear()
+        for bucket in buckets:
+            for conn in bucket:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
 class SpaceRaceClient:
     def __init__(self, cfg: Config, timeout_s: float = 20.0, user_agent: str = "albion-groundseg/0.1"):
         self.cfg = cfg
         self.timeout_s = timeout_s
         self.user_agent = user_agent
-        self._opener = urllib.request.build_opener()  # honours HTTPS_PROXY / SSL_CERT_FILE
+        self._opener = urllib.request.build_opener()  # fallback when HTTP_PROXY / HTTPS_PROXY is set
+        self._pool = _ConnectionPool(timeout_s=timeout_s)
+
+    def close(self) -> None:
+        """Close all pooled HTTP/1.1 Keep-Alive connections."""
+        self._pool.close_all()
+
+    def __enter__(self) -> "SpaceRaceClient":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
     # ------------------------------------------------------------------ transport
+    @staticmethod
+    def _use_proxy(scheme: str, host: str) -> bool:
+        proxies = urllib.request.getproxies()
+        if not proxies:
+            return False
+        if scheme not in proxies and "all" not in proxies:
+            return False
+        return not urllib.request.proxy_bypass(host)
+
+    def _send_pooled(self, method: str, parts: urllib.parse.SplitResult, target: str,
+                     headers: dict[str, str], data: bytes | None, *, retry_safe: bool
+                     ) -> tuple[int, bytes, http.client.HTTPMessage]:
+        scheme = (parts.scheme or "http").lower()
+        host = parts.hostname or ""
+        port = parts.port or (443 if scheme == "https" else 80)
+        req_headers = dict(headers)
+        req_headers.setdefault("Connection", "keep-alive")
+
+        # Allow one immediate reconnect if a pooled (reused) connection turns out stale.
+        for reconnect_try in range(2):
+            conn, reused = self._pool.acquire(scheme, host, port)
+            request_sent = False
+            try:
+                conn.request(method, target, body=data, headers=req_headers)
+                request_sent = True
+                r = conn.getresponse()
+                raw = r.read()
+                resp_headers = r.headers
+                status = r.status
+                conn_hdr = (resp_headers.get("Connection") or "").lower()
+                keep_alive = (not r.will_close) and ("close" not in conn_hdr)
+                self._pool.release(scheme, host, port, conn, keep_alive=keep_alive)
+                return status, raw, resp_headers
+            except _STALE_CONN_ERRORS:
+                self._pool.release(scheme, host, port, conn, keep_alive=False)
+                # Safe to immediately reconnect on a fresh socket if the connection was pooled
+                # and either the request is retry-safe or it failed before sending.
+                if reused and reconnect_try == 0 and (retry_safe or not request_sent):
+                    log.debug("reconnecting stale %s://%s:%s connection", scheme, host, port)
+                    continue
+                raise
+            except Exception:
+                self._pool.release(scheme, host, port, conn, keep_alive=False)
+                raise
+        raise RuntimeError("unreachable pooled reconnect state")
+
+    def _send_via_opener(self, method: str, url: str, headers: dict[str, str], data: bytes | None
+                         ) -> tuple[int, bytes, Any]:
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with self._opener.open(req, timeout=self.timeout_s) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+
     def _request(self, method: str, path: str, *, params: dict | None = None, body: Any = None,
                  retry_safe: bool, auth: bool = True) -> Response:
         url = self.cfg.base_url + path
@@ -82,23 +230,21 @@ class SpaceRaceClient:
             data = json.dumps(body, separators=(",", ":")).encode()
             headers["Content-Type"] = "application/json"
 
+        parts = urllib.parse.urlsplit(url)
+        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        use_proxy = self._use_proxy((parts.scheme or "http").lower(), parts.hostname or "")
+
         attempts = len(BACKOFF_S) + 1 if retry_safe else 1
         last_exc: Exception | None = None
         for attempt in range(attempts):
-            req = urllib.request.Request(url, data=data, method=method, headers=headers)
             try:
-                with self._opener.open(req, timeout=self.timeout_s) as r:
-                    return Response(r.status, self._decode(r.read(), r.headers), dict(r.headers))
-            except urllib.error.HTTPError as e:
-                raw = e.read()
-                parsed = self._decode(raw, e.headers)
-                if retry_safe and e.code in SAFE_RETRY_STATUS and attempt < attempts - 1:
-                    wait = self._retry_after(e.headers, attempt)
-                    log.warning("%s %s -> %s, retrying in %.2fs", method, path, e.code, wait)
-                    time.sleep(wait)
-                    continue
-                raise ApiError(e.code, parsed, method, path) from None
-            except (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError) as e:
+                if use_proxy:
+                    status, raw, resp_headers = self._send_via_opener(method, url, headers, data)
+                else:
+                    status, raw, resp_headers = self._send_pooled(method, parts, target, headers, data,
+                                                                  retry_safe=retry_safe)
+            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, OSError,
+                    socket.timeout, TimeoutError) as e:
                 last_exc = e
                 if retry_safe and attempt < attempts - 1:
                     wait = BACKOFF_S[attempt] * (1 + 0.2 * random.random())
@@ -108,6 +254,16 @@ class SpaceRaceClient:
                 if method != "GET" and not retry_safe:
                     raise AmbiguousTransportError(f"{method} {path}: {e!r} (outcome unknown, not retried)") from e
                 raise
+
+            parsed = self._decode(raw, resp_headers)
+            if status >= 400:
+                if retry_safe and status in SAFE_RETRY_STATUS and attempt < attempts - 1:
+                    wait = self._retry_after(resp_headers, attempt)
+                    log.warning("%s %s -> %s, retrying in %.2fs", method, path, status, wait)
+                    time.sleep(wait)
+                    continue
+                raise ApiError(status, parsed, method, path)
+            return Response(status, parsed, dict(resp_headers))
         raise RuntimeError(f"unreachable: {last_exc!r}")
 
     @staticmethod

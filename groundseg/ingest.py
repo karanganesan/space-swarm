@@ -228,11 +228,27 @@ class StreamIngestor:
             try:
                 tick = self.server_tick
                 if tick is not None and tick != last_tick:
-                    for kind, fn in (("macro", self.client.market_macro), ("orderbook", self.client.orderbook),
-                                     ("rfps", self.client.rfps), ("p2p_listings", self.client.p2p_listings),
-                                     ("leaderboard", self.client.leaderboard)):
-                        data = await asyncio.to_thread(fn)
-                        self.db.save_market_snapshot(int(tick), kind, data)
+                    endpoints = (
+                        ("macro", self.client.market_macro),
+                        ("orderbook", self.client.orderbook),
+                        ("rfps", self.client.rfps),
+                        ("p2p_listings", self.client.p2p_listings),
+                        ("leaderboard", self.client.leaderboard),
+                        ("comms", self.client.comms),
+                        ("p2p_contracts", self.client.p2p_contracts),
+                    )
+                    for kind, fn in endpoints:
+                        try:
+                            data = await asyncio.to_thread(fn)
+                            self.db.save_market_snapshot(int(tick), kind, data)
+                            if kind == "comms":
+                                self.db.save_comms(data)
+                            elif kind == "p2p_contracts":
+                                self.db.save_p2p_contracts(data, int(tick))
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("market recorder (%s): %r", kind, e)
                     last_tick = tick
             except asyncio.CancelledError:
                 raise

@@ -3,10 +3,17 @@
   gs status                      $0 handshake + local DB / mission summary
   gs ingest                      run the persistent stream ingestor (foreground)
   gs daemon [--live]             run the control daemon (dry-run unless --live)
-  gs plan                        preview every remaining first-orbit step against the DB world view
+  gs plan                        preview every remaining first-orbit step from the DB world view
   gs azimuth --target leo_return [--spaceport earth_jiuquan]
-  gs transfer --from leo_return --to mars [--window 2200] [--now N]
-  gs fsw lint|list|show NAME
+  gs transfer --from leo_return --to mars [--window 2200] [--now N] [--mode lambert]
+  gs comms --node llo_depot [--tick N] [--dish-lon 100.3] [--horizon 64]
+  gs fsw lint|list|show|contracts [NAME]
+  gs qualify flight|autonomy ... run metered HITL test stands ($2,000 / $750)
+  gs dashboard [--json]          local $0 operational dashboard from SQLite
+  gs markets [--node N]          macro demand curves + P2P orderbook summary from SQLite
+  gs rfps                        open sealed-bid RFPs from SQLite
+  gs nev                         NEV & revenue trend report from SQLite
+  gs mcp                         run the local $0 stdio JSON-RPC 2.0 MCP server
   gs resync --yes                one compact cold-recovery snapshot (DSN-metered: 2 free / 16 ticks)
   gs ephem-check                 ephemeris residuals vs catalog state vectors
   gs catalog-refresh             re-download /v1/catalog into spacerace-docs/
@@ -17,10 +24,12 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
+from pathlib import Path
 
-from .config import ROOT, load_config
+from .config import ROOT, _load_dotenv, load_config
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -28,12 +37,25 @@ def _setup_logging(verbose: bool) -> None:
                         format="%(asctime)s %(name)s %(levelname)s %(message)s", stream=sys.stderr)
 
 
+def _local_db_path() -> Path:
+    dot = _load_dotenv(ROOT / ".env")
+    p = os.environ.get("SPACERACE_DB") or dot.get("SPACERACE_DB") or str(ROOT / "data" / "groundseg.sqlite3")
+    return Path(p)
+
+
+def _local_db():
+    from .db import GroundDB
+    return GroundDB(_local_db_path())
+
+
 def _deps(need_client: bool = True):
     from .client import SpaceRaceClient
     from .db import GroundDB
+    if not need_client:
+        return None, _local_db(), None
     cfg = load_config()
     db = GroundDB(cfg.db_path)
-    return cfg, db, (SpaceRaceClient(cfg) if need_client else None)
+    return cfg, db, SpaceRaceClient(cfg)
 
 
 def cmd_status(a) -> int:
@@ -84,25 +106,31 @@ def _mission(a, db, client, live: bool):
     cfg = FirstOrbitConfig(destination=a.destination, allow_unqualified=a.allow_unqualified,
                            allow_caution_weather=a.allow_caution, recover_booster=not a.expend_booster,
                            cash_floor_usd=a.cash_floor)
-    return FirstOrbitMission(cfg, db, Dispatcher(db, client, live), load_catalog())
+    dx = Dispatcher(db, client, live)
+    return FirstOrbitMission(cfg, db, dx, load_catalog()), dx
 
 
 def cmd_daemon(a) -> int:
-    from .daemon.control import Daemon
+    from .daemon.control import Daemon, FaultResponder, load_catalog
+    from .daemon.missions import FleetScheduler
     _, db, client = _deps()
     if a.live and not a.i_understand_live:
         print("--live posts real actions that spend in-game cash. Re-run with --live --i-understand-live.",
               file=sys.stderr)
         return 2
-    m = _mission(a, db, client, a.live)
-    Daemon(db, client, live=a.live, missions=[m], period_s=a.period).run(iterations=a.iterations)
+    m, dx = _mission(a, db, client, a.live)
+    missions = [m]
+    if getattr(a, "fault_responder", False):
+        fr = FaultResponder(db, dx, allow_unqualified=a.allow_unqualified)
+        missions = [FleetScheduler(dx, [(10, m)], fault_responder=fr)]
+    Daemon(db, client, live=a.live, missions=missions, period_s=a.period).run(iterations=a.iterations)
     return 0
 
 
 def cmd_plan(a) -> int:
     from .daemon.world import build_world
     _, db, _ = _deps(need_client=False)
-    m = _mission(a, db, None, live=False)
+    m, _ = _mission(a, db, None, live=False)
     w = build_world(db)
     print(json.dumps({"tick": w.tick, "mission_step": m.state.get("step"), "preview": m.preview(w)}, indent=2,
                      default=str))
@@ -117,8 +145,11 @@ def cmd_azimuth(a) -> int:
     nodes = {n["id"]: n for n in cat["nodes"]}
     sp = a.spaceport
     if not sp:
-        from .db import GroundDB
-        sp = GroundDB(load_config().db_path).get_meta("home_spaceport_id") or "earth_jiuquan"
+        db = _local_db()
+        try:
+            sp = db.get_meta("home_spaceport_id") or "earth_jiuquan"
+        finally:
+            db.close()
     port, el = ports[sp], nodes[a.target]["orbital_elements"]
     sol = solve_azimuth(port["lat_deg"], float(el["inc_deg"]), port["min_azimuth_deg"], port["max_azimuth_deg"],
                         float(el["a"]))
@@ -131,15 +162,46 @@ def cmd_transfer(a) -> int:
     from .daemon.control import load_catalog
     tp = TransferPlanner(load_catalog())
     step = max(1, a.window // 80) if a.window else 1
-    s = tp.plan(a.from_node, a.to_node, a.now, window_ticks=a.window, depart_step=step)
+    s = tp.plan(a.from_node, a.to_node, a.now, window_ticks=a.window, depart_step=step,
+                transfer_mode=a.mode, max_dv_ms=a.max_dv)
     if s is None:
         print("no feasible transfer in the searched window", file=sys.stderr)
         return 1
     d = s.as_dict()
     d["launch_transit"] = {"kind": "launch_transit", "destination_node": a.to_node,
-                           "tof_hours": round(s.tof_hours, 3), "transfer_mode": "lambert",
+                           "tof_hours": round(s.tof_hours, 3), "transfer_mode": a.mode,
                            "note": f"send at tick {s.depart_tick - 1} (executes at boundary {s.depart_tick})"}
     print(json.dumps(d, indent=2))
+    return 0
+
+
+def cmd_comms(a) -> int:
+    from .astro.comms import CommsPredictor
+    from .daemon.control import load_catalog
+    cat = load_catalog()
+    ports = {p["id"]: p for p in cat["earth_spaceports"]}
+    dish_lons = list(a.dish_lon or [])
+    tick = a.tick
+    if not dish_lons or tick is None:
+        db = _local_db()
+        try:
+            if tick is None:
+                pulse = db.latest_pulse() or {}
+                tick = int(pulse.get("tick") or 0)
+            if not dish_lons:
+                sp = db.get_meta("home_spaceport_id") or "earth_jiuquan"
+                if sp in ports:
+                    dish_lons = [float(ports[sp]["lon_deg"])]
+                else:
+                    dish_lons = [100.298]
+        finally:
+            db.close()
+    pred = CommsPredictor(cat)
+    now_link = pred.predict_link(a.node, tick, dish_lons, dish_mbps=a.dish_mbps,
+                                 has_lunar_relay=a.lunar_relay, has_noncollinear_relay=a.deep_relay)
+    nxt = pred.next_high_gain_pass(a.node, tick, dish_lons, horizon_ticks=a.horizon, dish_mbps=a.dish_mbps,
+                                   has_lunar_relay=a.lunar_relay, has_noncollinear_relay=a.deep_relay)
+    print(json.dumps({"current": now_link.as_dict(), "next_high_gain_pass": nxt.as_dict()}, indent=2))
     return 0
 
 
@@ -157,10 +219,110 @@ def cmd_fsw(a) -> int:
             bad += not r.ok
             print(f"{p.version_name}: {'OK' if r.ok else 'FAIL'} {r.size_bytes} B", *r.errors, *r.warnings, sep="\n  ")
         return 1 if bad else 0
+    if a.action == "contracts":
+        bad_map = registry.check_all_contracts()
+        if not bad_map:
+            print(f"OK: all {len(progs)} programs pass lint and empty-telemetry command contracts")
+            return 0
+        for name, errs in bad_map.items():
+            print(f"FAIL {name}: " + "; ".join(errs), file=sys.stderr)
+        return 1
     if a.action == "show":
         print(registry.get(a.name).source)
         return 0
     return 2
+
+
+def cmd_qualify(a) -> int:
+    from .fsw import qualify as Q
+    _, db, client = _deps(need_client=True)
+    if a.stand == "flight":
+        seeds: tuple[int | None, ...] = (None,)
+        if a.seeds:
+            seeds = tuple(None if s.strip().lower() in ("none", "nominal", "") else int(s.strip())
+                          for s in a.seeds.split(","))
+        rep = Q.qualify_flight(
+            db, client, a.name, a.blueprint,
+            body_node_id=a.body, spaceport_id=a.spaceport, wind_shear_ms=a.wind_shear,
+            launch_azimuth_deg=a.az, payload_mass_t=a.payload,
+            booster_program_name=a.booster, entry_speed_ms=a.entry_speed,
+            entry_fpa_deg=a.entry_fpa, fuel_fraction=a.fuel_fraction,
+            seeds=seeds, accept_fee_usd=a.accept_fee, promote_on_pass=a.promote,
+        )
+        print(json.dumps(rep, indent=2, default=str))
+        return 0 if rep.get("passed") else 1
+    if a.stand == "autonomy":
+        scenarios = tuple(s.strip() for s in a.scenarios.split(",") if s.strip()) if a.scenarios else Q.AUTONOMY_SCENARIOS
+        rep = Q.qualify_autonomy(
+            db, client, a.name,
+            scenarios=scenarios, ticks=a.ticks, seed=a.seed,
+            accept_fee_usd=a.accept_fee, promote_on_pass=a.promote,
+        )
+        print(json.dumps(rep, indent=2, default=str))
+        return 0 if rep.get("passed") else 1
+    return 2
+
+
+def cmd_dashboard(a) -> int:
+    from .daemon.control import load_catalog
+    from .strategy.dashboard import build_dashboard, format_dashboard_text
+    db = _local_db()
+    try:
+        rep = build_dashboard(db, load_catalog())
+    finally:
+        db.close()
+    if a.json:
+        print(json.dumps(rep, indent=2, default=str))
+    else:
+        print(format_dashboard_text(rep))
+    return 0
+
+
+def cmd_markets(a) -> int:
+    from .strategy.markets import analyze_macro_curves, orderbook_summary
+    db = _local_db()
+    try:
+        out = {
+            "macro": analyze_macro_curves(db),
+            "orderbook": orderbook_summary(db, node_id=a.node, commodity=a.commodity),
+        }
+    finally:
+        db.close()
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def cmd_rfps(a) -> int:
+    from .strategy.rfps import list_open_rfps
+    db = _local_db()
+    try:
+        out = list_open_rfps(db, current_tick=a.tick)
+    finally:
+        db.close()
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def cmd_nev(a) -> int:
+    from .strategy.revenue import nev_report
+    db = _local_db()
+    try:
+        out = nev_report(db)
+    finally:
+        db.close()
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def cmd_mcp(a) -> int:
+    from .daemon.control import load_catalog
+    from .mcp_server import serve_stdio
+    db = _local_db()
+    try:
+        serve_stdio(db, load_catalog())
+    finally:
+        db.close()
+    return 0
 
 
 def cmd_resync(a) -> int:
@@ -170,6 +332,8 @@ def cmd_resync(a) -> int:
         return 2
     snap = client.telemetry_snapshot(compact=True, i_accept_dsn_metering=True)
     snap.pop("team", None)
+    if isinstance(snap.get("company"), dict):
+        snap["company"].pop("team_hash", None)
     db.save_state_snapshot(int(snap.get("tick", 0)), True, snap)
     print(json.dumps({"tick": snap.get("tick"), "dsn_fee": snap.get("dsn_downlink_fee_charged"),
                       "assemblies": list((snap.get("assemblies") or {}).keys())}, indent=2))
@@ -215,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     mission_args(s)
     s.add_argument("--live", action="store_true")
     s.add_argument("--i-understand-live", action="store_true")
+    s.add_argument("--fault-responder", action="store_true", help="enable FleetScheduler + automated FaultResponder")
     s.add_argument("--iterations", type=int, default=None)
     s.add_argument("--period", type=float, default=1.0)
     s.set_defaults(fn=cmd_daemon)
@@ -231,11 +396,64 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--to", dest="to_node", required=True)
     s.add_argument("--now", type=int, default=0)
     s.add_argument("--window", type=int, default=0)
+    s.add_argument("--mode", choices=["lambert", "hohmann", "fast_burn", "low_energy"], default="lambert")
+    s.add_argument("--max-dv", type=float, default=None)
     s.set_defaults(fn=cmd_transfer)
+    s = sub.add_parser("comms")
+    s.add_argument("--node", required=True)
+    s.add_argument("--tick", type=int, default=None)
+    s.add_argument("--dish-lon", type=float, action="append")
+    s.add_argument("--dish-mbps", type=float, default=150.0)
+    s.add_argument("--horizon", type=int, default=64)
+    s.add_argument("--lunar-relay", action="store_true")
+    s.add_argument("--deep-relay", action="store_true")
+    s.set_defaults(fn=cmd_comms)
+
     s = sub.add_parser("fsw")
-    s.add_argument("action", choices=["lint", "list", "show"])
+    s.add_argument("action", choices=["lint", "list", "show", "contracts"])
     s.add_argument("name", nargs="?")
     s.set_defaults(fn=cmd_fsw)
+
+    s = sub.add_parser("qualify")
+    qsub = s.add_subparsers(dest="stand", required=True)
+    qf = qsub.add_parser("flight")
+    qf.add_argument("name")
+    qf.add_argument("--blueprint", required=True)
+    qf.add_argument("--body", default="earth")
+    qf.add_argument("--spaceport", default=None)
+    qf.add_argument("--wind-shear", type=float, default=None)
+    qf.add_argument("--az", type=float, default=None)
+    qf.add_argument("--payload", type=float, default=0.0)
+    qf.add_argument("--booster", default=None)
+    qf.add_argument("--entry-speed", type=float, default=None)
+    qf.add_argument("--entry-fpa", type=float, default=None)
+    qf.add_argument("--fuel-fraction", type=float, default=None)
+    qf.add_argument("--seeds", default=None, help="comma-separated dispersion seeds, e.g. 'none,1,2'")
+    qf.add_argument("--accept-fee", type=float, default=0.0, help="explicit USD fee budget ($2,000/run)")
+    qf.add_argument("--promote", action="store_true", help="set qualified=true in manifest.json on full pass")
+    qf.set_defaults(fn=cmd_qualify)
+    qa = qsub.add_parser("autonomy")
+    qa.add_argument("name")
+    qa.add_argument("--scenarios", default=None, help="comma-separated scenarios (default: all 7)")
+    qa.add_argument("--ticks", type=int, default=72)
+    qa.add_argument("--seed", type=int, default=42)
+    qa.add_argument("--accept-fee", type=float, default=0.0, help="explicit USD fee budget ($750/scenario)")
+    qa.add_argument("--promote", action="store_true", help="set qualified=true in manifest.json on full pass")
+    qa.set_defaults(fn=cmd_qualify)
+
+    s = sub.add_parser("dashboard")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_dashboard)
+    s = sub.add_parser("markets")
+    s.add_argument("--node", default=None)
+    s.add_argument("--commodity", default=None)
+    s.set_defaults(fn=cmd_markets)
+    s = sub.add_parser("rfps")
+    s.add_argument("--tick", type=int, default=None)
+    s.set_defaults(fn=cmd_rfps)
+    sub.add_parser("nev").set_defaults(fn=cmd_nev)
+    sub.add_parser("mcp").set_defaults(fn=cmd_mcp)
+
     s = sub.add_parser("resync")
     s.add_argument("--yes", action="store_true")
     s.set_defaults(fn=cmd_resync)
