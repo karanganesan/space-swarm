@@ -28,10 +28,10 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 - [x] **Wave 1 (`0c68c9b`)** — Merged Karan PR #1 (`bce2c8f`) + Navasini/Karan `ApprovalGate` + GitHub governance + 490/490 multi-phase GNC + 75/75 Jiuquan local-twin qual + NEV Blitz & Winning Playbook (227/227 tests passing).
 - [x] **Architecture Doc (`0574c66`)** — `ARCHITECTURE.md` system diagram, module map, and zero-conflict integration slots.
-- [in_progress] **Wave 2 — Site Autonomy Twin & Solar-System Exploration:**
-  - [in_progress] `groundseg/twin/site.py`, `groundseg/twin/explore.py`, `tests/test_site_explore.py` (72-tick `step_site` thermal/power/cryo/FDIR twin + multi-world exploration sweep)
-  - [in_progress] `groundseg/fsw/programs/site_guardian.py` (eclipse power-budget fix for `lunar_night` & `silica_glaze`)
-  - [x] `groundseg/astro/bodies.py`, `groundseg/daemon/explorer.py`, `tests/test_explorer.py`, updated 4.5-hour `PLAYBOOK.md` (zero-hardcoding solar-system resolver, synodic auto-windowing, CW 2-impulse rendezvous, dynamic `SolarExplorerMission`)
+- [x] **Wave 2 — Site Autonomy Twin & Solar-System Exploration:**
+  - [x] `groundseg/twin/site.py`, `groundseg/twin/explore.py`, `tests/test_site_explore.py` (72-tick `step_site` thermal/power/cryo/FDIR twin — 100/100 across 7 scenarios + 6 multi-AU worlds; 50/50 Earth spaceports + 9 solar-system/Land-Anywhere sites)
+  - [x] `groundseg/fsw/programs/site_guardian.py` (eclipse energy budgeting & bakeout deferral fix for `lunar_night` & `silica_glaze` — 0 brownouts, 0 vents, `min_health=0.79`)
+  - [x] `groundseg/astro/bodies.py`, `groundseg/daemon/explorer.py`, `tests/test_explorer.py`, updated 4.5-hour `PLAYBOOK.md` (`e9ade8b` — zero-hardcoding solar-system resolver, synodic auto-windowing, CW 2-impulse rendezvous, dynamic `SolarExplorerMission`)
 
 ## 4. Sync Protocol
 
