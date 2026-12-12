@@ -18,7 +18,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass, field
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -97,6 +97,10 @@ def _active(row: dict, tick: int) -> bool:
 @dataclass
 class _Snapshot:
     tick: int = 0
+    epoch: int | None = None
+    identity_conflict: bool = False
+    orders_known: bool = False
+    redacted: set[str] = field(default_factory=set)
     company_id: str | None = None
     home: str | None = None
     cash: float = 0.0
@@ -122,10 +126,16 @@ def _read(db: DB) -> _Snapshot:
         return s
     conn = db.conn if isinstance(db, GroundDB) else db
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    since = 0.0
+    if "epochs" in tables:
+        reset = conn.execute("SELECT at_wall FROM epochs WHERE prev_epoch IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+        if reset:
+            since = reset[0]
     if "market_snapshots" in tables:
         for kind in ("orderbook", "p2p_listings", "p2p_contracts", "rfps"):
-            row = conn.execute("SELECT tick, data FROM market_snapshots WHERE kind=? "
-                               "ORDER BY tick DESC LIMIT 1", (kind,)).fetchone()
+            clause = " AND at_wall>=?" if since else ""
+            row = conn.execute("SELECT tick, data FROM market_snapshots WHERE kind=?" + clause +
+                               " ORDER BY tick DESC LIMIT 1", (kind, since) if since else (kind,)).fetchone()
             if row:
                 try:
                     data = json.loads(row[1])
@@ -137,29 +147,37 @@ def _read(db: DB) -> _Snapshot:
                 s.tick = max(s.tick, row[0], s.ticks[kind])
     if "meta" in tables:
         meta = {k: json.loads(v) for k, v in conn.execute(
-            "SELECT key, value FROM meta WHERE key IN ('company_id', 'home_spaceport_id', 'last_hello')"
+            "SELECT key, value FROM meta WHERE key IN ('company_id', 'home_spaceport_id', 'last_hello','stream_epoch')"
         )}
         s.company_id, s.home = _identifier(meta.get("company_id")), _identifier(meta.get("home_spaceport_id"))
-        s.tick = max(s.tick, int(_number((meta.get("last_hello") or {}).get("current_tick"))))
+        s.epoch = meta.get("stream_epoch")
+        hello = meta.get("last_hello") or {}
+        if hello.get("stream_epoch") in (None, s.epoch):
+            s.tick = max(s.tick, int(_number(hello.get("current_tick"))))
     if "state_snapshots" in tables:
-        row = conn.execute("SELECT tick, data FROM state_snapshots ORDER BY tick DESC, id DESC LIMIT 1").fetchone()
+        row = conn.execute("SELECT tick, data FROM state_snapshots WHERE at_wall>=? ORDER BY id DESC LIMIT 1",
+                           (since,)).fetchone()
         if row:
             snap = json.loads(row[1])
             state = {**(snap.get("company") or {}), **snap}
             s.state_tick = int(row[0])
             s.tick = max(s.tick, s.state_tick)
+            s.identity_conflict = bool(s.company_id and state.get("company_id") not in (None, s.company_id))
             s.company_id = _identifier(state.get("company_id")) or s.company_id
             s.home = _identifier(state.get("home_spaceport_id")) or s.home
             s.cash = _number(state.get("cash", state.get("cash_usd")))
             s.cash_tick = s.state_tick
             s.inventory = state.get("inventories") or {}
+            s.redacted = set(state.get("redacted_inventory_nodes") or [])
+            s.orders_known = isinstance(state.get("resting_orders"), (list, dict))
             s.own = _rows(state.get("resting_orders"))
             s.proposals = _rows(state.get("p2p_contracts"))
             if isinstance(state.get("p2p_contracts"), (list, dict)):
                 s.proposals_tick = s.state_tick
     if "telemetry_pulses" in tables:
         row = conn.execute("SELECT tick, cash, home_spaceport_id FROM telemetry_pulses "
-                           "ORDER BY tick DESC, seq DESC LIMIT 1").fetchone()
+                           "WHERE (? IS NULL OR stream_epoch=?) ORDER BY tick DESC, seq DESC LIMIT 1",
+                           (s.epoch, s.epoch)).fetchone()
         if row and row[0] >= (s.state_tick or 0):
             s.tick = max(s.tick, row[0])
             if row[1] is not None:
@@ -603,6 +621,207 @@ def dispatch_market_maker(
     return dispatcher.submit(scope, batch, tick, intent, estimated_usd=plan["estimated_usd"], approval=grant)
 
 
+# Operator-supplied budget bands, not market prices. The catalog still determines
+# actual recipe quantities and node membership. Bids never assume an eventual fill.
+FEEDSTOCK_BANDS = {"refined_rare": (70_000, 95_000), "water_ice": (8_000, 15_000)}
+FEEDSTOCK_HUBS = ("leo_return", "leo_freeflyer", "llo_depot")
+
+
+def _quantity(value: Any) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError("expected a finite nonnegative quantity")
+    v = Decimal(str(value))
+    if not v.is_finite() or v < 0:
+        raise ValueError("expected a finite nonnegative quantity")
+    return v
+
+
+def plan_feedstock_bids(db: DB, catalog: dict | None = None, *, batches: int = 12,
+                        hubs: Iterable[str] = FEEDSTOCK_HUBS, ttl_ticks: int = 60,
+                        cash_floor_usd: float = 750_000, budget_usd: float = 450_000) -> dict:
+    """Build a finite buy basket. One plant target, shared across all selected depots.
+
+    Keep at least twice the passive weight at the destination versus either
+    transfer depot. A competing higher bid is not supply. A positive catalog
+    mark does not make an export purchasable on the Earth NPC market.
+    """
+    cat = load_catalog() if catalog is None else catalog
+    hubs = tuple(dict.fromkeys(hubs))
+    known = {r["id"] for r in cat["nodes"]}
+    if not hubs or not set(hubs) <= known.intersection(FEEDSTOCK_HUBS):
+        raise ValueError("choose catalogued feedstock hubs")
+    if type(batches) is not int or batches <= 0 or type(ttl_ticks) is not int or not 1 <= ttl_ticks <= 1000:
+        raise ValueError("positive integer batches and TTL in 1..1000 required")
+    recipe = next((r for r in cat["recipes"] if r["id"] == "zero_g_biopharma"), {})
+    inputs = recipe.get("inputs") or {}
+    if not FEEDSTOCK_BANDS.keys() <= inputs.keys() or recipe.get("required_module") != "shipyard_core":
+        raise ValueError("verify current shipyard recipe")
+    s = _read(db)
+    book = s.markets.get("orderbook") or {}
+    bps = _quantity(book.get("clearing_fee_bps", P2P_CLEARING_FEE_BPS))
+    if bps >= 10000:
+        raise ValueError("invalid clearing fee")
+    factor = Decimal(1) + bps / 10000
+    quotes = _books(s)
+    holds, notes, candidates = [], [], []
+    slots = max(0, MAX_RESTING_ORDERS - len(s.own))
+    if not s.company_id:
+        holds.append("company identity unavailable")
+    if s.state_tick is None or not 0 <= s.tick - s.state_tick <= 1 or s.cash_tick != s.tick:
+        holds.append("need current private inventory, order count and cash")
+    if s.ticks.get("orderbook") is None or not 0 <= s.tick - s.ticks["orderbook"] <= 5:
+        holds.append("order book unavailable or more than five ticks old")
+    if not slots:
+        holds.append("no free order slots")
+    if set(FEEDSTOCK_HUBS).intersection(s.redacted):
+        holds.append("inventory redacted at a sourcing node")
+    if not s.orders_known:
+        holds.append("private order list unavailable")
+    if s.identity_conflict:
+        holds.append("stream and snapshot company mismatch")
+    if not isinstance(s.inventory, dict):
+        raise ValueError("invalid inventories")
+    inventories = {}
+    for hub in FEEDSTOCK_HUBS:
+        data = s.inventory.get(hub, {})
+        if not isinstance(data, dict) or not isinstance(data.get("items", data), dict):
+            raise ValueError("invalid depot inventory")
+        inventories[hub] = data.get("items", data)
+    budget = min(_quantity(budget_usd), max(Decimal(0), _quantity(s.cash) - _quantity(cash_floor_usd)))
+    budget = budget.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    step = Decimal("0.0001")
+    output = _quantity(recipe["outputs"]["zero_g_biopharma"])
+    if not output:
+        raise ValueError("missing biopharma yield")
+    finished = _quantity(inventories["leo_return"].get("zero_g_biopharma", 0))
+    remaining_batches = max(Decimal(0), Decimal(batches) - finished / output)
+    targets = {k: _quantity(v) * remaining_batches for k, v in inputs.items()}
+    gaps, at_plant, remote = {}, {}, {}
+    for k, required in targets.items():
+        at_plant[k] = _quantity(inventories["leo_return"].get(k, 0))
+        remote[k] = sum((_quantity(values.get(k, 0)) for h, values in inventories.items()
+                         if h != "leo_return"), Decimal(0))
+        if remote[k]:
+            notes.append(f"{remote[k]} t {k} away from leo_return still requires physical transport")
+        committed = Decimal(0)
+        for order in s.own:
+            if order.get("node_id") not in FEEDSTOCK_HUBS or order.get("commodity") != k:
+                continue
+            if order.get("side") in ("buy", "bid"):
+                qty = _remaining(order)
+                if not qty:
+                    holds.append(f"unconfirmed pending quantity of {k}")
+                committed += _quantity(qty)
+        gaps[k] = max(Decimal(0), required - at_plant[k] - remote[k] - committed)
+    if gaps.get("silicon", 0):
+        notes.append("Silicon needs a separate delivery. No silicon purchase included.")
+    if any((p.get("terms") or {}).get("commodity") in FEEDSTOCK_BANDS for p in s.proposals):
+        holds.append("review pending supply contract before overlapping bids")
+
+    for k, (low, high) in FEEDSTOCK_BANDS.items():
+        remaining = gaps[k].quantize(step, rounding=ROUND_DOWN)
+        choices = []
+        for hub in hubs:
+            if any(o.get("node_id") == hub and o.get("commodity") == k for o in s.own):
+                continue
+            price = quotes.get((hub, k), {})
+            bid = _quantity(price.get("bid", 0))
+            ask = _quantity(price.get("ask", 0))
+            if bid >= high:
+                notes.append(f"{hub} {k} best bid {bid} at or above ceiling {high}, skipped")
+                continue
+            limit = max(Decimal(low), (bid + Decimal("0.01")).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+            if ask and ask <= high:
+                limit = max(limit, ask.quantize(Decimal("0.01"), rounding=ROUND_CEILING))
+            limit = min(limit, Decimal(high))
+            choices.append((hub, limit, 2 if hub == "leo_return" else 1, ask))
+        weight = sum(r[2] for r in choices)
+        if remaining and not choices:
+            notes.append(f"no eligible venue for {k}")
+        for hub, limit, w, ask in choices:
+            size = min(Decimal(str(MAX_ORDER_TONNES)), (remaining * w / weight).quantize(step, rounding=ROUND_DOWN))
+            weight -= w
+            remaining -= size
+            if size <= 0:
+                continue
+            candidates.append(dict(node_id=hub, commodity=k, limit_price=float(limit), quantity=float(size),
+                                   requires_transfer=hub != "leo_return",
+                                   visible_ask_in_range=bool(ask and ask <= limit)))
+    # Scale uniformly when capital is tight. Quantize down, reserve the fee
+    # and round the total exposure up to a cent. Never spend the cash floor.
+    candidates.sort(key=lambda r: (r["requires_transfer"], not r["visible_ask_in_range"], r["node_id"]))
+    if len(candidates) > slots:
+        notes.append("order capacity limits this basket")
+    selected = candidates[:slots]
+    total = sum((_quantity(c["limit_price"]) * _quantity(c["quantity"]) * factor
+                 for c in selected), Decimal(0))
+    scale = min(Decimal(1), budget / total) if total else Decimal(0)
+    if scale < 1 and selected:
+        notes.append("quantities reduced for cash floor and budget")
+    actions, spend = [], Decimal(0)
+    if not holds:
+        for c in selected:
+            size = (_quantity(c["quantity"]) * scale).quantize(step, rounding=ROUND_DOWN)
+            if size:
+                actions.append(A.post_market_order(c["node_id"], c["commodity"], "buy",
+                                                   c["limit_price"], float(size), ttl_ticks=ttl_ticks))
+                spend += _quantity(c["limit_price"]) * size * factor
+    spend = spend.quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+    if spend > budget or (actions and A.validate_batch(actions)):
+        raise ValueError("invalid or over-budget feedstock batch")
+    return dict(tick=s.tick, company_id=s.company_id, state_tick=s.state_tick, epoch=s.epoch,
+                orderbook_tick=s.ticks.get("orderbook"), warnings=s.warnings + notes, holds=holds,
+                target_batches=batches, output_target_t=float(output * batches), available_slots=slots,
+                stock_at_plant_t={k: float(v) for k, v in at_plant.items()},
+                sourcing_gap_t={k: float(v) for k, v in gaps.items()},
+                indicative_only=candidates, actions=actions, estimated_usd=float(spend),
+                budget_usd=float(budget), clearing_fee_bps=float(bps))
+
+
+def dispatch_feedstock_bids(dispatcher: Dispatcher, catalog: dict | None = None, **options: Any):
+    """Recompute and gate one batch. An ambiguous or unobserved post blocks replacement."""
+    if not dispatcher.require_human_approval:
+        raise PermissionError("feedstock purchases require human approval")
+    plan = plan_feedstock_bids(dispatcher.db, catalog, **options)
+    if not plan["actions"]:
+        return None, "hold" if plan["holds"] else "no_actions"
+    batch = plan["actions"]
+    prefix = f"feedstock-{plan['company_id']}-{plan['epoch']}"
+    scope = f"{prefix}-{plan['tick']}"
+    if dispatcher.live:
+        import time
+        now = time.time()
+        if plan["epoch"] is None:
+            return None, "missing_stream_epoch"
+        fresh = dispatcher.db.conn.execute(
+            "SELECT at_wall FROM state_snapshots ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if (not fresh or not 0 <= now - fresh[0] <= 15
+                or not 0 <= now - (dispatcher.db.get_meta("last_ingest_wall") or 0) <= 15):
+            return None, "stale_telemetry"
+        rows = dispatcher.db.conn.execute(
+            "SELECT idempotency_key, tick, status, batch, updated_at, intent FROM outbox "
+            "WHERE status IN ('queued','deduplicated','ambiguous','transport_error','awaiting_approval') "
+            "ORDER BY updated_at DESC"
+        )
+        for key, tick, status, prior, stamp, intent in rows:
+            if not any(a.get("kind") in ("post_market_order", "cancel_market_order", "propose_p2p_contract")
+                       for a in json.loads(prior)):
+                continue
+            if status == "awaiting_approval":
+                if not intent.startswith("Orbital feedstock "):
+                    continue
+                previous = f"{prefix}-{tick}"
+                if A.idempotency_key(previous, batch, salt="attempt0") != key:
+                    return None, "changed_plan_review_pending"
+                scope = previous
+            elif (status in ("ambiguous", "transport_error") or stamp >= fresh[0]
+                  or tick >= min(plan["orderbook_tick"], plan["state_tick"])):
+                return None, "awaiting_market_refresh"
+    return dispatcher.submit(scope, batch, plan["tick"], f"Orbital feedstock {plan['tick']}, {len(batch)} bids",
+                             estimated_usd=plan["estimated_usd"])
+
+
 def _text(report: dict) -> str:
     lines = [f"PREVIEW ONLY   tick {report['tick']}   {len(report['hubs'])} hubs   "
              f"{len(report['commodities'])} commodities   {report['rail_pairs_scanned']} rail comparisons"]
@@ -633,6 +852,14 @@ def _text(report: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Preview market opportunities from local SQLite and catalog data.")
     parser.add_argument("--db", type=Path, help="SQLite database opened read-only (defaults to SPACERACE_DB)")
+    parser.add_argument("--feedstock-bids", action="store_true", help="preview a single shared biopharma input basket")
+    parser.add_argument("--hub", action="append", choices=FEEDSTOCK_HUBS, help="source markets, repeatable")
+    parser.add_argument("--batches", type=int, default=12, help="biopharma recipe batches including existing stock")
+    parser.add_argument("--bid-budget", type=float, default=450000, help="total cap including the clearing fee")
+    parser.add_argument("--cash-floor", type=float, default=750000)
+    parser.add_argument("--submit-feedstock", action="store_true",
+                        help="operator only: request approval or submit an already approved basket")
+    parser.add_argument("--i-understand-live", action="store_true")
     docs = Path(os.getenv("SPACERACE_DOCS", ROOT / "spacerace-docs"))
     parser.add_argument("--catalog", type=Path, default=docs / "catalog.json")
     parser.add_argument("--quantity-t", type=float, default=1.0, help="Tonnes per candidate, capped at 500")
@@ -643,6 +870,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Assign a commodity to an untyped service listing, repeatable")
     parser.add_argument("--json", action="store_true", help="Output all opportunities and exact preview actions")
     args = parser.parse_args(argv)
+    if args.submit_feedstock and (not args.feedstock_bids or not args.i_understand_live
+                                  or args.db is not None or args.catalog != ROOT / "spacerace-docs/catalog.json"):
+        parser.error("submission requires --feedstock-bids --i-understand-live and the operator DB/catalog")
+    if args.feedstock_bids and (args.cancel_order_id or args.listing_commodity):
+        parser.error("do not combine feedstock bids with other market operations")
     path = args.db or Path(os.getenv("SPACERACE_DB", ROOT / "data" / "groundseg.sqlite3"))
     try:
         mappings = dict(v.split("=", 1) for v in args.listing_commodity)
@@ -652,6 +884,30 @@ def main(argv: list[str] | None = None) -> int:
                        ttl_ticks=args.ttl_ticks, cancel_order_ids=args.cancel_order_id,
                        listing_commodities=mappings)
         catalog = json.loads(args.catalog.read_text())
+        if args.feedstock_bids:
+            options = dict(hubs=args.hub or FEEDSTOCK_HUBS, batches=args.batches, ttl_ticks=args.ttl_ticks,
+                           cash_floor_usd=args.cash_floor, budget_usd=args.bid_budget)
+            if args.submit_feedstock:
+                from ..client import SpaceRaceClient
+                from ..config import load_config
+                cfg = load_config()
+                with closing(GroundDB(cfg.db_path)) as db:
+                    dx = Dispatcher(db, SpaceRaceClient(cfg), live=True)
+                    key, status = dispatch_feedstock_bids(dx, catalog, **options)
+                    result = {"status": status}
+                    if key and status == "awaiting_approval":
+                        row = db.conn.execute("SELECT id FROM approval_requests WHERE idempotency_key=?", (key,)).fetchone()
+                        if row:
+                            result["request_id"] = row[0]
+                print(json.dumps(result))
+                return 0 if status in ("awaiting_approval", "queued", "deduplicated", "no_actions") else 1
+            if args.db or path.exists():
+                with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                    report = plan_feedstock_bids(conn, catalog, **options)
+            else:
+                report = plan_feedstock_bids(None, catalog, **options)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
         if args.db or path.exists():
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
                 report = plan_market_maker(conn, catalog, **options)

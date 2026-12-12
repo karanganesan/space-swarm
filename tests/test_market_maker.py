@@ -369,3 +369,103 @@ def test_dispatcher_blocks_whole_mixed_batch_before_approval_or_post(db):
     # No change to selling physically returned goods or player-to-player trading.
     _, status = dx.submit("export", [actions.spot_trade("earth", "refined_rare", -.7)], 3115, "sale")
     assert status == "awaiting_approval" and len(dx.approval_gate.list_requests()) == 1
+
+def test_feedstock_matches_one_recipe_target_across_hubs(db, catalog):
+    from decimal import Decimal
+    from groundseg.strategy.market_maker import plan_feedstock_bids, FEEDSTOCK_HUBS
+
+    account(db, cash=3_300_000, inventory={"leo_return": {"silicon": 2}})
+    book(db)
+    p = plan_feedstock_bids(db, catalog)
+    assert not p["holds"] and len(p["actions"]) == 6 and not A.validate_batch(p["actions"])
+    assert {a["node_id"] for a in p["actions"]} == set(FEEDSTOCK_HUBS)
+    assert p["estimated_usd"] == 288234 and p["sourcing_gap_t"]["silicon"] == .4
+    for com, target in [("refined_rare", 3), ("water_ice", 9.6)]:
+        assert sum(Decimal(str(a["quantity"])) for a in p["actions"] if a["commodity"] == com) == Decimal(str(target))
+    assert all(a["side"] == "buy" and a["kind"] == "post_market_order" for a in p["actions"])
+    assert db.conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
+
+
+def test_feedstock_competing_bids_ask_limits_and_transport(db, catalog):
+    from groundseg.strategy.market_maker import plan_feedstock_bids
+
+    account(db, cash=3_300_000, inventory={"llo_depot": {"items": {"refined_rare": .25}},
+                                          "leo_return": {"zero_g_biopharma": .45}},
+            orders=[order("buy", 9000, company="co-us", node="leo_return", commodity="water_ice", qty=.8)])
+    book(db, order("buy", 120000, node="leo_freeflyer", commodity="refined_rare"),
+         order("sell", 91000, node="leo_return", commodity="refined_rare"),
+         order("sell", 23000, node="llo_depot", commodity="water_ice"),
+         order("buy", 14999.999, node="leo_freeflyer", commodity="water_ice"))
+    p = plan_feedstock_bids(db, catalog)
+    assert p["sourcing_gap_t"]["refined_rare"] == 2.5 and p["sourcing_gap_t"]["water_ice"] == 8.0
+    quotes = {(a["node_id"], a["commodity"]): a["limit_price"] for a in p["actions"]}
+    assert ("leo_return", "water_ice") not in quotes and ("leo_freeflyer", "refined_rare") not in quotes
+    assert quotes["leo_return", "refined_rare"] == 91000
+    assert quotes["leo_freeflyer", "water_ice"] <= 15000
+    assert any("physical transport" in w for w in p["warnings"])
+    assert any("ceiling" in w for w in p["warnings"])
+
+
+def test_feedstock_cap_floor_and_redaction(db, catalog):
+    from groundseg.strategy.market_maker import plan_feedstock_bids
+
+    book(db)
+    assert not plan_feedstock_bids(db, catalog)["actions"]
+    account(db, cash=750123.01)
+    p = plan_feedstock_bids(db, catalog, batches=12, hubs=["leo_return"])
+    assert 0 < p["estimated_usd"] <= 123.01
+    assert not plan_feedstock_bids(db, catalog, budget_usd=0)["actions"]
+    assert not plan_feedstock_bids(db, catalog, cash_floor_usd=1e6)["actions"]
+    db.save_state_snapshot(12, True, {"tick": 12, "company_id": "co-us", "cash": 3e6,
+                                      "resting_orders": [], "redacted_inventory_nodes": ["llo_depot"]})
+    assert not plan_feedstock_bids(db, catalog)["actions"]
+    account(db, cash=3e6, orders=[order("buy", 8, company="co-us", id=f"ord-{i}") for i in range(32)])
+    assert not plan_feedstock_bids(db, catalog)["actions"]
+    book(db, tick=22)
+    assert not plan_feedstock_bids(db, catalog)["actions"]
+
+
+def test_feedstock_guarded_dispatch_reuses_single_approval_and_requires_current_epoch(db, catalog):
+    import time
+    from groundseg.strategy.market_maker import dispatch_feedstock_bids, plan_feedstock_bids
+
+    db.set_meta("company_id", "co-us")
+    db.record_epoch_reset(7, None, 0, 12, "boot")
+    db.set_meta("last_ingest_wall", time.time())
+    account(db, cash=3e6)
+    book(db)
+    dx = Dispatcher(db, None, live=True)
+    key, status = dispatch_feedstock_bids(dx, catalog, hubs=["leo_return"])
+    assert status == "awaiting_approval"
+    assert dispatch_feedstock_bids(dx, catalog, hubs=["leo_return"]) == (key, status)
+    assert len(dx.approval_gate.list_requests()) == 1
+    req, = dx.approval_gate.list_requests()
+    assert req["estimated_usd"] == 288234 and not dx.approval_gate.list_grants()
+    assert dispatch_feedstock_bids(dx, catalog, batches=8)[1] == "changed_plan_review_pending"
+    db.set_meta("last_ingest_wall", 1)
+    assert dispatch_feedstock_bids(dx, catalog)[1] == "stale_telemetry"
+    db.record_epoch_reset(8, 7, 9, 5, "rollback")
+    assert not plan_feedstock_bids(db, catalog)["actions"]
+    account(db, tick=5, cash=3e6)
+    book(db, tick=5)
+    assert plan_feedstock_bids(db, catalog)["tick"] == 5
+
+
+@pytest.mark.parametrize("kw", [{"batches": False}, {"batches": 0}, {"ttl_ticks": 1001}, {"hubs": ["earth"]},
+                                {"budget_usd": -1}, {"cash_floor_usd": float("nan")}])
+def test_feedstock_input_validation(db, catalog, kw):
+    from groundseg.strategy.market_maker import plan_feedstock_bids
+    with pytest.raises(ValueError):
+        plan_feedstock_bids(db, catalog, **kw)
+
+
+def test_feedstock_read_only_cli_and_no_implicit_submission(db, tmp_path, capsys):
+    account(db, cash=3e6)
+    book(db)
+    path = db.conn.execute("PRAGMA database_list").fetchone()[2]
+    assert main(["--db", path, "--feedstock-bids", "--hub", "leo_return"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["actions"]) == 2 and data["estimated_usd"] == 288234
+    assert not db.conn.execute("SELECT count(*) FROM outbox").fetchone()[0]
+    with pytest.raises(SystemExit):
+        main(["--submit-feedstock"])
