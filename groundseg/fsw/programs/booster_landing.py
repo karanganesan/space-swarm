@@ -21,7 +21,8 @@ Q_CLEAR = 0.50
 G_CMD = 7.0
 G_SOFT = 12.2
 G0 = 9.80665
-TOUCH_V = 1.4
+TOUCH_V = 1.2
+TERM_SLOPE = 0.3
 TERM_ALT = 80.0
 ASDS_MAX_M = 680000.0
 
@@ -144,11 +145,12 @@ def step(telem, mem):
             eng = n
         a1 = f1 * max(0.8, s_est) / m - g
         # Step down to 1 engine only once 1 engine alone can safely stop within 55% of remaining alt
-        if a1 > 0.4 and vs * vs / (2.0 * a1) < 0.55 * max(alt, 0.1) and abs(vh) < 25.0:
+        if a1 > 0.4 and vs * vs / (2.0 * a1) < 0.55 * max(alt, 0.1) and vs < 25.0:
             eng = 1
         a_thr_max = max(0.5, eng * f1 / m)
         a_net = max(0.3, a_thr_max * s_est - g)
-        v_tgt = -max(TOUCH_V, sqrt(max(0.0, 2.0 * 0.6 * a_net * max(0.0, alt - 1.5))))
+        v_curve = sqrt(max(0.0, 2.0 * 0.6 * a_net * max(0.0, alt)))
+        v_tgt = -max(TOUCH_V, min(v_curve, TERM_SLOPE * max(0.0, alt) + TOUCH_V))
         # Exact kinematic feedforward deceleration eliminates proportional tracking lag
         a_kin = 0.0
         if alt > 1.5 and vr < -TOUCH_V:
@@ -181,7 +183,7 @@ def step(telem, mem):
         adj = cap_g_load(telem, mem, eng, thr, f1, m, n)
         eng = adj[0]
         thr = adj[1]
-        if fuel <= 0.0 or (alt <= 0.35 and abs(vr) <= 1.5):
+        if fuel <= 0.0 or (alt <= 0.3 and vr > -0.3):
             thr = 0.0
         cmd["throttle"] = thr
         cmd["active_engines"] = eng

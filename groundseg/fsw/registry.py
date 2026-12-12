@@ -91,13 +91,20 @@ def _resolve_program_path(manifest_path: Path, rel_file: str) -> Path:
 
 
 def load_manifest(manifest_path: Path | None = None) -> list[FswProgram]:
+    """Programs from the manifest. When an entry records `qualified_sha256`, `qualified` holds only
+    while the source still matches it, so editing a qualified program un-qualifies it."""
     target = Path(manifest_path) if manifest_path is not None else MANIFEST
     m = json.loads(target.read_text())
     progs = []
     for p in m["programs"]:
         path = _resolve_program_path(target, p["file"])
+        src = strip_docstrings(path.read_text())
+        sha = hashlib.sha256(src.encode()).hexdigest()
+        qualified = bool(p.get("qualified"))
+        if qualified and "qualified_sha256" in p:
+            qualified = p["qualified_sha256"] == sha
         progs.append(FswProgram(p["name"], p.get("kind", "flight"), p.get("phase"), p.get("entry", "step"), path,
-                                bool(p.get("qualified")), p.get("notes", ""), strip_docstrings(path.read_text())))
+                                qualified, p.get("notes", ""), src))
     return progs
 
 
@@ -124,17 +131,18 @@ def set_qualified(name: str, qualified: bool, manifest_path: Path | None = None)
     data = json.loads(target.read_text())
     programs = data.get("programs", [])
     matched_name: str | None = None
+    current = {prog.name: prog for prog in load_manifest(target)}
     for entry in programs:
-        if entry.get("name") == name:
+        if entry.get("name") == name or (entry.get("name") in current
+                                         and current[entry["name"]].version_name == name):
             entry["qualified"] = bool(qualified)
+            if qualified:
+                # pin the exact source that was qualified; any later edit un-qualifies it
+                entry["qualified_sha256"] = current[entry["name"]].sha256
+            else:
+                entry.pop("qualified_sha256", None)
             matched_name = entry["name"]
             break
-    if matched_name is None:
-        for entry, prog in zip(programs, load_manifest(target)):
-            if prog.version_name == name:
-                entry["qualified"] = bool(qualified)
-                matched_name = entry["name"]
-                break
     if matched_name is None:
         raise KeyError(f"no program {name!r} in manifest")
 

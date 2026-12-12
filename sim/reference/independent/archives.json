@@ -1,0 +1,53 @@
+[
+  {
+    "archive": "Atmos_17_TwoStageRocketToOrbit.zip",
+    "url": "https://nescacademy.nasa.gov/src/flightsim/Datasets/Atmos_17_TwoStageRocketToOrbit.zip",
+    "sha256": "d04448054c66efe6a31cdd5246b874245a60bb4bfdf39e9c5ed86d6176443cc4",
+    "selected_members": [
+      "Atmos_17_TwoStageRocketToOrbit/Atmos_17_sim_04.csv",
+      "Atmos_17_TwoStageRocketToOrbit/Atmos_17_sim_05.csv",
+      "Atmos_17_TwoStageRocketToOrbit/Atmos_17_sim_06.csv"
+    ]
+  },
+  {
+    "archive": "Orbit_02_Propagation.zip",
+    "url": "https://nescacademy.nasa.gov/src/flightsim/Datasets/Orbit_02_Propagation.zip",
+    "sha256": "e8538ff5ea2ad819132c6d7bd0735e30f0785a2d2e104aa67d3038245c84ed21",
+    "selected_members": [
+      "Orbit_02_Propagation/Orbit_02_analytical_soln.csv"
+    ]
+  },
+  {
+    "archive": "Orbit_03A_Gravity.zip",
+    "url": "https://nescacademy.nasa.gov/src/flightsim/Datasets/Orbit_03A_Gravity.zip",
+    "sha256": "ebdd43ffa6f0adf688f71059e83435e090cb0e260a304e30f98b8b65b7d0cdc8",
+    "selected_members": [
+      "Orbit_03A_Gravity/Orbit_03a_sim_A.csv",
+      "Orbit_03A_Gravity/Orbit_03a_sim_B.csv",
+      "Orbit_03A_Gravity/Orbit_03a_sim_C.csv",
+      "Orbit_03A_Gravity/Orbit_03a_sim_D.csv"
+    ]
+  },
+  {
+    "archive": "Orbit_06B_ExtForceEffects.zip",
+    "url": "https://nescacademy.nasa.gov/src/flightsim/Datasets/Orbit_06B_ExtForceEffects.zip",
+    "sha256": "c00ea914edc18f726011f0af8c2a550fa83940ce1f3d0ead6b76a794239bf566",
+    "selected_members": [
+      "Orbit_06B_ExtForceEffects/Orbit_06b_sim_A.csv",
+      "Orbit_06B_ExtForceEffects/Orbit_06b_sim_B.csv",
+      "Orbit_06B_ExtForceEffects/Orbit_06b_sim_C.csv",
+      "Orbit_06B_ExtForceEffects/Orbit_06b_sim_D.csv"
+    ]
+  },
+  {
+    "archive": "Orbit_07C_CombTranslational.zip",
+    "url": "https://nescacademy.nasa.gov/src/flightsim/Datasets/Orbit_07C_CombTranslational.zip",
+    "sha256": "f462cd2bee1250b5c7b8a6ed34728eca31df06dfb63afddffa5f631f227d0adf",
+    "selected_members": [
+      "Orbit_07C_CombTranslational/Orbit_07c_sim_A.csv",
+      "Orbit_07C_CombTranslational/Orbit_07c_sim_B.csv",
+      "Orbit_07C_CombTranslational/Orbit_07c_sim_C.csv",
+      "Orbit_07C_CombTranslational/Orbit_07c_sim_D.csv"
+    ]
+  }
+]

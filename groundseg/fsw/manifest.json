@@ -7,8 +7,9 @@
       "kind": "flight",
       "phase": "ascent",
       "entry": "step",
-      "qualified": false,
-      "notes": "Starter Lifter Mk-I ascent to LEO: gravity turn, Max-Q throttling, S1 reserve 12%, closed-loop S2, explicit SECO."
+      "qualified": true,
+      "notes": "Starter Lifter Mk-I ascent to LEO: gravity turn, Max-Q throttling, S1 reserve 12%, closed-loop S2, explicit SECO.",
+      "qualified_sha256": "80bf729e059195253ba7fe1edc49bf292e39c884a5ab4557d69fd8b8934240fb"
     },
     {
       "name": "albion-booster",
@@ -16,8 +17,9 @@
       "kind": "flight",
       "phase": "booster_landing",
       "entry": "step",
-      "qualified": false,
-      "notes": "Stage-1 ASDS recovery: entry burn under 72 kPa + suicide burn, single-engine terminal."
+      "qualified": true,
+      "notes": "Stage-1 ASDS recovery: entry burn under 72 kPa + suicide burn, single-engine terminal.",
+      "qualified_sha256": "3b0392103631c94dc4cb7fbde617f6918721762c364ce2ca80d5092db09feede"
     },
     {
       "name": "albion-lander",

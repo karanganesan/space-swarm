@@ -21,6 +21,7 @@ KICK_SPEED = 60.0
 KICK_DEG = 3.2
 KICK_TIME = 8.0
 KICK_TIMEOUT = 30.0
+FLOOR_ALT = 80000.0
 Q_SOFT = 0.76
 Q_HARD = 0.90
 S1_RESERVE = 0.12
@@ -264,9 +265,9 @@ def step(telem, mem):
         # Track ground FPA at low Q to prevent headwind weathercocking; blend to air FPA at high Q
         w_air = clamp((q - 16000.0) / 18000.0, 0.0, 1.0)
         p_nom = (1.0 - w_air) * gfpa + w_air * afpa
-        # Prevent flattening into dense air below 32 km (respects load_relief_pitch AoA corridor)
-        if atm_top > 0.0 and alt < 32000.0:
-            p_floor = clamp(42.0 - 20.0 * (alt / 32000.0), 22.0, 42.0)
+        # Lofted altitude floor 90*(1-sqrt(alt/FLOOR_ALT)) keeps nose clear of dense air (capped by load relief at high Q)
+        if atm_top > 0.0 and alt < FLOOR_ALT:
+            p_floor = 90.0 * (1.0 - sqrt(clamp(alt / FLOOR_ALT, 0.0, 1.0)))
             p_nom = max(p_nom, p_floor)
         cmd["pitch_deg"] = load_relief_pitch(telem, clamp(p_nom, 2.0, 89.5))
         cmd["throttle"] = q_throttle(telem)

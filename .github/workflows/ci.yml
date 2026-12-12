@@ -37,3 +37,9 @@ jobs:
         env:
           SPACERACE_AGENT_MODE: "1"
         run: pytest -q
+
+      - name: Run offline flight-lab (simtwin) test suite
+        env:
+          PYTHONPATH: sim/src
+          SPACERACE_AGENT_MODE: "1"
+        run: pytest -q sim/tests

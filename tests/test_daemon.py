@@ -44,7 +44,11 @@ def test_dry_run_never_posts_and_is_isolated(db, snapshot):
     assert db.conn.execute("select status from outbox").fetchone()[0] == "dry_run"
 
 
-def test_refuses_unqualified_ascent_software(db, snapshot):
+def test_refuses_unqualified_ascent_software(db, snapshot, monkeypatch):
+    import dataclasses
+    from groundseg.fsw import registry
+    real_get = registry.get
+    monkeypatch.setattr(registry, "get", lambda n: dataclasses.replace(real_get(n), qualified=False))
     seed(db, snapshot)
     m = FirstOrbitMission(FirstOrbitConfig(), db, Dispatcher(db, FakeClient(), live=True), load_catalog())
     m.state["step"] = "bind_ascent"
