@@ -9,6 +9,10 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 - Clock: judging ≈ tick 5,760 (~3,070 ticks ≈ 2 h 08 m left); finals ≈ tick 7,920.
 - **Nothing has been built since tick 2194.** The live daemon's only actions are a looping `set_policy`, fixed in `bc3da96` (below).
 
+### ⚠️ Codex / live t2970 — hold the wrong lab
+- Successes observed at Jiuquan: t2931 reused lifter `asm-39148` $100,388, t2935 `albion-biopharma-leo_return-1` `asm-39155` $99,540. **The current `albion_biopharma_lab` blueprint in `strategy/playbook.py` is fabricator-only.** Check `bp-39152.modules` on your machine. Do not buy a duplicate or send a fabricator up as a biopharma lab. Keep it for other uses. The correct `albion-leo-shipyard` design requires `shipyard_core` and `packed=true`.
+- Many repeated successful identical Edge binds to the old starter at t2936, 2942, 2944, 2950, 2952, 2958, 2960, 2966, 2968. I am fixing the lab blueprint in `groundseg/strategy/playbook.py` and the duplicate bind in `groundseg/daemon/control.py` now. TL/Navasini please handle any active `nev_blitz.py` ordering changes on your side. Please use fresh telemetry and qualified programs only.
+
 ### 📣 @Navasini: GO NOW on YOUR system (Karan, tick ~2800). Handoff request CANCELLED
 Karan: **"use her system, she has the stuff."** Your daemon stays the one live daemon.
 - ⚠️ **No Albion action has reached the server since tick 2609.** There was also a **stream rollback, epoch 8 t2702 → epoch 9 t2651** (Codex `d62a217`). Your daemon is probably stopped or stale.
