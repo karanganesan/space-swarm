@@ -496,3 +496,13 @@ def test_site_guardian_eclipse_power_budget_and_bakeout_deferral():
         "auger_glaze_mm": 1.2,
     })
     assert cmd_sun["drill_rpm"] == 0.0 and cmd_sun["bakeout_kw"] == 25.0
+    # Dusk (sun=0.088) cuts duty to 0.0 so night begins at 100% battery
+    cmd_dusk, _ = run("albion-site-guardian", {"solar_flux": 0.088, "battery_pct": 1.0, "bus_temp_k": 280.0})
+    assert cmd_dusk["duty_cycle"] == 0.0
+    # Cold eclipse stows radiator below 255 K and holds gentle 228 K survival heater (never opening 268 K louver)
+    cmd_cool, _ = run("albion-site-guardian", {"solar_flux": 0.0, "bus_temp_k": 240.0, "battery_pct": 0.8,
+                                               "battery_kwh": 680.0, "base_draw_kw": 4.5})
+    assert cmd_cool["coolant_loop"] == 0 and cmd_cool["heater_kw"] == 0.0
+    cmd_cold, _ = run("albion-site-guardian", {"solar_flux": 0.0, "bus_temp_k": 224.0, "battery_pct": 0.8,
+                                               "battery_kwh": 680.0, "base_draw_kw": 4.5})
+    assert cmd_cold["coolant_loop"] == 0 and 0.0 < cmd_cold["heater_kw"] <= 5.5

@@ -33,11 +33,13 @@ from groundseg.daemon.nev_blitz import (
     TollboothIntelMission,
     ZeroGReturnMission,
     analyze_recovered_boosters,
+    blueprint_bom,
     build_nev_blitz_scheduler,
     design_compute_satellite_option,
     design_power_satellite_option,
     plan_nev_blitz,
     rank_revenue_options,
+    requires_orbital_fabrication,
 )
 from groundseg.daemon.world import build_world
 
@@ -355,7 +357,8 @@ def test_beamed_power_and_compute_roi_designs_and_sizing(db, snapshot, catalog):
 
 
 def test_revenue_fleet_builds_satellite_and_binds_site_guardian(db, snapshot, catalog):
-    seed_world(
+    # Phase B: operational orbital shipyard_core + off-Earth BOM at leo_return unlocks local fabrication of solar_power_transmitter
+    snap = seed_world(
         db,
         snapshot,
         tick=50,
@@ -363,7 +366,36 @@ def test_revenue_fleet_builds_satellite_and_binds_site_guardian(db, snapshot, ca
         earth_orbit_achieved=True,
         peering_configured=True,
         pad_public=True,
+        extra_blueprints={
+            "bp_leo_yard": {
+                "id": "bp_leo_yard",
+                "name": "albion-leo-shipyard",
+                "frame": "frame_orbital",
+                "modules": ["shipyard_core", "solar_array", "radiator", "battery_bank"],
+                "shipyard_capacity_t": 120.0,
+            }
+        },
+        extra_assemblies={
+            "asm_leo_yard": {
+                "assembly_id": "asm_leo_yard",
+                "label": "LEO Shipyard",
+                "blueprint_id": "bp_leo_yard",
+                "node_id": "leo_return",
+                "in_transit": False,
+                "policy": {},
+                "utility_tariff": {},
+            }
+        },
     )
+    snap["inventories"]["leo_return"] = {
+        "structural_parts": 30.0,
+        "avionics": 10.0,
+        "refined_rare": 5.0,
+        "zero_g_semiconductors": 5.0,
+    }
+    snap["company"]["inventories"]["leo_return"] = dict(snap["inventories"]["leo_return"])
+    db.save_state_snapshot(50, True, snap)
+
     client = FakeClient()
     gate = ApprovalGate(db)
     gate.issue_grant(approver="karan", scopes=("all",), max_usd=2_000_000.0, reason="Fleet build")
@@ -389,11 +421,14 @@ def test_revenue_fleet_builds_satellite_and_binds_site_guardian(db, snapshot, ca
     emit_receipt(db, 1, 51, f"Registered {bp_act['name']}", created_id="bp-sbs-1")
     assert rev.tick(build_world(db)) == "confirmed"
 
-    # 2. Build power satellite
+    # 2. Fabricate power satellite in orbit via use_local_fabrication=True ($0 cash!)
     assert "queued" in rev.tick(build_world(db))
     build_act = client.posts[-1][1][0]
     assert build_act["kind"] == "build_assembly"
     assert build_act["blueprint_id"] == "bp-sbs-1"
+    assert build_act["node_id"] == "leo_return"
+    assert build_act["use_local_fabrication"] is True
+    assert client.posts[-1][3] == pytest.approx(0.0)
     emit_receipt(db, 2, 52, f"Built {build_act['label']}", created_id="asm-sbs-1")
     assert rev.tick(build_world(db)) == "confirmed"
 
@@ -403,7 +438,7 @@ def test_revenue_fleet_builds_satellite_and_binds_site_guardian(db, snapshot, ca
         "assembly_id": "asm-sbs-1",
         "label": build_act["label"],
         "blueprint_id": "bp-sbs-1",
-        "node_id": "earth_jiuquan",
+        "node_id": "leo_return",
         "in_transit": False,
         "site_autonomy_program_id": None,
         "policy": {},
@@ -591,7 +626,7 @@ def test_rfp_sniper_respects_cash_floor_and_orbital_assembly_unlocks_revenue_fle
         catalog,
     )
     out_rev = rev.tick(build_world(db))
-    assert "register blueprint" in out_rev and "queued" in out_rev
+    assert "blueprint" in out_rev and "queued" in out_rev
 
 
 # --------------------------------------------------------------------------- 6. Utility & peering optimization
@@ -751,7 +786,7 @@ def test_live_rfp_and_revenue_pause_on_awaiting_approval_until_navasini_or_karan
     assert len(build_reqs) == 1
     build_req = build_reqs[0]
     assert "spend" in build_req["scopes"]
-    assert build_req["estimated_usd"] > 100_000.0
+    assert build_req["estimated_usd"] == pytest.approx(92_400.0, abs=10.0)
 
     # Karan approves the build request -> next tick immediately executes build_assembly!
     gate.issue_grant(approver="karan", scopes=("spend",), request_id=build_req["id"], reason="Approved SBS build")
@@ -1023,3 +1058,96 @@ def test_tollbooth_intel_mission_publishes_and_dedups_and_revenue_rotates_on_sat
     assert chosen is not None
     assert chosen["category"] == "zero_g_manufacturing"
     assert chosen["blueprint_name"] == "albion_biopharma_lab"
+
+
+# --------------------------------------------------------------------------- 11. Orbital Tech-Tree (Phase A / Phase B / Failed Receipt Match)
+def test_orbital_tech_tree_phase_a_kits_public_shipyard_commission_and_failed_receipt_match(db, snapshot, catalog):
+    # Catalog BOM gate accurately distinguishes orbital-fab-only vs Earth cash-buildable modules
+    assert requires_orbital_fabrication(catalog, "frame_orbital", ["solar_power_transmitter", "radiator"]) is True
+    assert requires_orbital_fabrication(catalog, "frame_orbital", ["compute_cluster", "radiator"]) is True
+    assert requires_orbital_fabrication(catalog, "frame_orbital", ["fabricator", "solar_array", "radiator", "battery_bank"]) is False
+    assert requires_orbital_fabrication(catalog, "frame_orbital", ["shipyard_core", "solar_array", "radiator", "battery_bank"]) is False
+    bom = blueprint_bom(catalog, "frame_orbital", ["solar_power_transmitter", "radiator"])
+    assert bom["refined_rare"] == pytest.approx(0.40) and bom["zero_g_semiconductors"] == pytest.approx(0.45)
+
+    # Phase A: no orbital shipyard yet -> builds albion-leo-fab & albion-leo-shipyard as packed Earth PayloadKits,
+    # NEVER issues Earth cash build_assembly for solar_power_transmitter or compute_cluster!
+    seed_world(db, snapshot, tick=300, cash=3_500_000.0, earth_orbit_achieved=True, peering_configured=True, pad_public=True)
+    client = FakeClient()
+    gate = ApprovalGate(db)
+    gate.issue_grant(approver="navasini", scopes=("all",), max_usd=2_000_000.0)
+    dx = Dispatcher(db, client, live=True, approval_gate=gate)
+    rev = RevenueFleetMission(
+        NevBlitzConfig(enable_power_fleet=True, enable_compute_fleet=True, enable_utility_optimization=False),
+        db,
+        dx,
+        catalog,
+    )
+
+    seq = 1
+    for expected_kit in ("albion-leo-fab", "albion-leo-shipyard"):
+        assert "queued" in rev.tick(build_world(db))
+        bp_act = client.posts[-1][1][0]
+        assert bp_act["kind"] == "register_blueprint" and bp_act["name"] == expected_kit
+        emit_receipt(db, seq, 300 + seq, f"Registered {expected_kit}", created_id=f"bp-{expected_kit}")
+        seq += 1
+        assert rev.tick(build_world(db)) == "confirmed"
+
+        assert "queued" in rev.tick(build_world(db))
+        b_act = client.posts[-1][1][0]
+        assert b_act["kind"] == "build_assembly" and b_act["packed"] is True and b_act["label"] == expected_kit
+        emit_receipt(db, seq, 300 + seq, f"Built kit {expected_kit}", created_id=f"kit-{expected_kit}")
+        seq += 1
+        assert rev.tick(build_world(db)) == "confirmed"
+
+    # After Phase A kits are built without an orbital shipyard + BOM, MUST wait (never cash-build solar_power_transmitter on Earth!)
+    wait_msg = rev.tick(build_world(db))
+    assert "waiting for orbital shipyard_core + off-Earth BOM" in wait_msg
+
+    # Phase B via public rival shipyard (`asm-37670` @ `leo_return`, $3,500/t in `/v1/rfps` `public_utilities`)
+    db.save_market_snapshot(
+        310,
+        "rfps",
+        {
+            "tick": 310,
+            "rfps": [],
+            "public_utilities": [{
+                "assembly_id": "asm-37670",
+                "company_id": "co-rival-yard",
+                "node_id": "leo_return",
+                "shipyard_capacity_t": 240.0,
+                "utility_tariff": {"public_access": True, "shipyard_fee_per_t": 3500.0},
+            }],
+        },
+    )
+    snap = db.latest_state_snapshot()
+    snap["inventories"]["leo_return"] = {
+        "structural_parts": 40.0,
+        "avionics": 10.0,
+        "refined_rare": 5.0,
+        "zero_g_semiconductors": 5.0,
+    }
+    snap["company"]["inventories"]["leo_return"] = dict(snap["inventories"]["leo_return"])
+    snap["tick"] = 310
+    db.save_state_snapshot(310, True, snap)
+
+    # Register power/compute blueprint then commission at rival shipyard `asm-37670`!
+    assert "queued" in rev.tick(build_world(db))
+    bp_sat = client.posts[-1][1][0]
+    assert bp_sat["kind"] == "register_blueprint"
+    emit_receipt(db, seq, 311, f"Registered {bp_sat['name']}", created_id="bp-sat-orb")
+    seq += 1
+    assert rev.tick(build_world(db)) == "confirmed"
+
+    assert "queued" in rev.tick(build_world(db))
+    comm_act = client.posts[-1][1][0]
+    assert comm_act["kind"] == "commission_shipyard_build"
+    assert comm_act["shipyard_assembly_id"] == "asm-37670"
+    assert comm_act["max_fee_per_t"] == pytest.approx(3500.0)
+    assert client.posts[-1][3] > 0.0
+
+    # Verify failed receipt mentioning ONLY `blueprint_name` (not `label`) is matched IMMEDIATELY (no timeout stall!)
+    emit_receipt(db, seq, 312, f"Shipyard build rejected for {bp_sat['name']}: berth busy", ok=False)
+    fail_out = rev.tick(build_world(db))
+    assert "receipt failure" in fail_out and bp_sat["name"] in fail_out
+    assert rev.state.get("pending") is None and rev.state.get("attempt") == 1

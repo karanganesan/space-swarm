@@ -27,14 +27,19 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 > Every live launch, cash/credit spend, HITL test stand, and paid resync MUST be approved interactively by **Navasini** or **Karan** (`gs approve <req_id> --by navasini|karan`). Agents cannot self-approve.
 
-- [ ] Start `$0` stream ingestor (`gs ingest`), run **one** `$2,000` HITL flight check (`gs qualify flight albion-ascent --blueprint bp_starter_lifter_mk1 --accept-fee 2000 --approver karan`), and run `uv run sim compare` for twin-vs-server parity.
-- [x] Approve & launch **First Orbit** — `flt-38394` tick 2187, 219.9 × 251.8 km, booster recovered (`~$99k` -> `leo_return` -> unlocks `$2.5M` Venture Credit ceiling + `-62%` reusable S1 booster discount).
-- [ ] Deploy core revenue stack via `gs daemon --profile nev-blitz --live --i-understand-live` (approving queued batches as they pause in `gs approvals`):
-  - 3–4× `albion_compute_sat` (`$2,790/tick` each, ~46-tick payback)
-  - 2–4× `albion_power_sat` (`sso_polar` / `geo_ring`)
-  - `albion_biopharma_lab` + `albion_return_capsule` (`$241.8k/t`, `~$2.4M`/return)
-  - Snipe profitable open sealed-bid RFPs
-- [ ] Qualify `albion-site-guardian` (`$5,250` HITL after Wave 2 `lunar_night` fix lands), then deploy lunar `albion_relay_tollbooth` + `albion_lunar_mass_driver` (`0 t` fuel, `25 t/shot`) + orbital vacuum shipyard (`use_local_fabrication=True`, `$0` cash) + Mars/Psyche PGMs.
+- [x] Start `$0` stream ingestor (`gs ingest`) & run **one** `$2,000` HITL flight check (`albion-ascent` PASSED `219.9 × 248.3 km`, Navasini side — answers P0!).
+- [x] Approve & launch **First Orbit** — `flt-38394` tick 2187, `219.9 × 251.8 km`, `0 m/s` plane change, **Stage-1 Booster Recovered** (`~$99k` -> `leo_return` -> unlocks `$2.5M` Venture Credit ceiling + `-62%` reusable S1 booster discount; Jiuquan public pad tariff live!).
+- [ ] Run final `$750` `lunar_night` Autonomy HITL check with `--promote` (6/7 live scenarios — `cme_storm`, `silica_glaze`, `high_heat`, `cryo_boiloff`, `kessler_debris`, `orbital_conjunction` — ALREADY PASSED 100%, `hp=1.0`, `brown=0`, `vm_fault=None`; `lunar_night` eclipse heater/louver fix landed).
+- [ ] Deploy orbital industrial stack via `gs daemon --profile nev-blitz --live --i-understand-live` (approving queued batches in `gs approvals`):
+  - **Phase A (Earth cash-buildable):** packed `albion-leo-fab` (`10.35 t`) + `albion-leo-shipyard` (`11.05 t`) PayloadKits + `-62%` recovered-booster lifter reuse.
+  - **Phase B (Orbital shipyard fabrication):** fabricate `solar_power_transmitter` (`beamed_energy`, only 9% saturated) & `albion_biopharma_lab` + `<= 14 t` `albion_return_capsule` (`zero_g_biopharma` `$241.8k/t`, 0% saturated) via own `shipyard_core` (`use_local_fabrication=true`) or public LEO shipyards (`commission_shipyard_build`).
+  - **Deep Space:** lunar `albion_relay_tollbooth` + `albion_lunar_mass_driver` (`rare_metals`, 0% saturated, `25 t/shot`) + Mars/Psyche PGMs.
+
+### Live Server Intel (tick ~2264, Navasini side)
+
+- **Macro Saturation:** `zero_g_manufacturing` **0%** (`$175k/t`), `rare_metals` **0%** (`$105k/t`), `beamed_energy` **9%** (`$454/MWh`), `orbital_compute` **111%** (`$361`). **Prioritize Zero-G Biopharma (`$241.8k/t`), Beamed Solar Power, and Rare Metals!**
+- **Tech-Tree Rule:** `solar_power_transmitter` & `compute_cluster` require orbital `shipyard_core` + `zero_g_semiconductors` + `refined_rare` (`use_local_fabrication=true` or `commission_shipyard_build`); Earth cash `build_assembly` only accepts `rare=0, semi=0, pgms=0, th=0` modules.
+- **Public LEO Shipyards Ready Now:** `deepkang` `asm-37670` (`svc1_station` @ `leo_return`, `$3,500/t`) and `Bluehats` `asm-37117` (`leo_shipyard_1` @ `leo_return`, `$5,500/t`, plus power beaming `$0.35/kWh`).
 
 ## 2. Karan + Claude Zero-Conflict Parallel Backlog
 
@@ -43,7 +48,9 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 - [in_progress (Codex)] **`web/`** — Read-only live Browser Ops Dashboard over `data/groundseg.sqlite3` (`$0` DSN): NEV vs rivals, fleet thermal/power/faults, 4 macro export curve saturation meters, geoscan heatmap, and Navasini/Karan pending approval queue with copy-paste `gs approve <req_id> --by navasini|karan` commands.
 - [in_progress (Codex)] **`groundseg/strategy/market_maker.py` + `tests/test_market_maker.py`** — Dynamic P2P orderbook market-maker & cross-hub arbitrageur (all orders routed through `Dispatcher` + `ApprovalGate`).
 - [in_progress (Codex)] **`groundseg/strategy/intel.py` + `tests/test_intel.py`** — Live rival NEV tracker, public utility tariff finder, DM/comms summarizer, and consortium leg matcher (read-only over `GroundDB`; actions via `Dispatcher`).
-- [in_progress (Codex)] **`sim/runs/hitl_compare.md`** — Live HITL-vs-twin parity report generated from `uv run sim compare`.
+- [in_progress (Codex)] **`sim/runs/hitl_compare.md`** — Compare live `flt-38394` (`219.9 × 251.8 km`, `T+513.5 s`, `27.8 kPa`, `9311 m/s`) against Karan's `simtwin` (`uv run sim compare`).
+- [ ] **`groundseg/daemon/cargo_shuttle.py` + `tests/test_cargo_shuttle.py`** (Next Zero-Conflict Task) — Reusable Starter-Lifter shuttle loop (`earth_jiuquan <-> leo_return`) delivering packed `fabricator`/`shipyard_core` kits + `refined_rare`/`silicon`/`water_ice`/`structural_parts`/`avionics` BOM into `leo_return` and returning `<= 14 t` parachuted `zero_g_biopharma` capsules (all via `Dispatcher` + Navasini/Karan `ApprovalGate`).
+- [ ] **`groundseg/daemon/lunar_industrial.py` + `tests/test_lunar_industrial.py`** (Next Zero-Conflict Task) — End-to-end Lunar `sensor_suite` -> `rank_geoscan_sites` -> Land-Anywhere `mass_driver` + `extractor` + `farside_relay` tollbooth mission (via `Dispatcher` + `ApprovalGate`).
 
 ## 3. Our Swarm Status (Auto-Updated on Every Push)
 
@@ -51,7 +58,9 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 - [x] **Architecture Doc (`0574c66`)** — `ARCHITECTURE.md` system diagram, module map, and zero-conflict integration slots.
 - [x] **Wave 2 — Site Autonomy Twin & Solar-System Exploration:**
   - [x] `groundseg/twin/site.py`, `groundseg/twin/explore.py`, `tests/test_site_explore.py` (72-tick `step_site` thermal/power/cryo/FDIR twin — 100/100 across 7 scenarios + 6 multi-AU worlds; 50/50 Earth spaceports + 9 solar-system/Land-Anywhere sites)
-  - [x] `groundseg/fsw/programs/site_guardian.py` (eclipse energy budgeting & bakeout deferral fix for `lunar_night` & `silica_glaze` — 0 brownouts, 0 vents, `min_health=0.79`)
+  - [x] `groundseg/fsw/programs/site_guardian.py` (ultra-lean zero-helper-call bytecode op-budget fix + `lunar_night` 228 K heater / stowed-loop / dusk-duty fix: `5,682 B`, `366` empty / `462` sweep max ops/tick `<< 2,400` server cap; 6/7 live HITL passed 100%, 100/100 local sweep w/ `lunar_night` `minBatt=50%`)
+  - [x] `groundseg/daemon/nev_blitz.py` + `tests/test_nev_blitz.py` (live orbital-shipyard tech-tree fix: Phase A packed `albion-leo-fab`/`albion-leo-shipyard` kits + `-62%` booster reuse, Phase B own/public orbital shipyard fabrication, `blueprint_name` receipt fallback)
+  - [x] `groundseg/approval.py` + `tests/test_approval_gate.py` (`.env` `SPACERACE_APPROVERS=navasini,karan` `"karen"` alias fix + test dotenv isolation)
   - [x] `groundseg/astro/bodies.py`, `groundseg/daemon/explorer.py`, `tests/test_explorer.py`, updated 4.5-hour `PLAYBOOK.md` (`e9ade8b` — zero-hardcoding solar-system resolver, synodic auto-windowing, CW 2-impulse rendezvous, dynamic `SolarExplorerMission`)
 
 ## 4. Sync Protocol

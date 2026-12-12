@@ -85,6 +85,14 @@ def _clear_agent_env(monkeypatch) -> None:
         monkeypatch.delenv(flag, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_dotenv(monkeypatch):
+    """Prevent live workspace .env values (e.g. SPACERACE_APPROVERS / SECRET) from flaking unit tests."""
+    monkeypatch.setattr("groundseg.approval._load_dotenv", lambda *_a, **_kw: {})
+    monkeypatch.delenv("SPACERACE_APPROVERS", raising=False)
+    monkeypatch.delenv("SPACERACE_APPROVAL_SECRET", raising=False)
+
+
 def _seed_world(db: GroundDB, snapshot: dict) -> None:
     db.save_state_snapshot(0, True, snapshot)
     db.set_meta("home_spaceport_id", "earth_jiuquan")
@@ -99,6 +107,12 @@ def test_only_navasini_and_karan_are_authorized_approvers(monkeypatch, db):
     assert normalize_approver("karan") == "karan"
     assert normalize_approver("Karan") == "karan"
     assert normalize_approver("karen") == "karan"
+
+    # Explicit SPACERACE_APPROVERS=navasini,karan (as in .env) still maps voice-to-text alias "karen" -> "karan"
+    monkeypatch.setenv("SPACERACE_APPROVERS", "navasini,karan")
+    assert normalize_approver("karen") == "karan"
+    assert normalize_approver("navasini") == "navasini"
+    monkeypatch.delenv("SPACERACE_APPROVERS", raising=False)
 
     gate = ApprovalGate(db, secret="unit-test-secret")
     for bad in ("jalaj", "Jalaj", "agent", "claude", "codex", "bot", "gpt", "admin", "", "   "):
