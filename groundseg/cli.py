@@ -2,9 +2,9 @@
 
   gs status                      $0 handshake + local DB / mission summary
   gs ingest                      run the persistent stream ingestor (foreground)
-  gs daemon [--live] [--profile first-orbit|nev-blitz]
+  gs daemon [--live] [--profile first-orbit|nev-blitz|cargo-shuttle]
                                  run the control daemon (dry-run unless --live)
-  gs plan [--profile first-orbit|nev-blitz]
+  gs plan [--profile first-orbit|nev-blitz|cargo-shuttle]
                                  preview mission plan from the DB world view
   gs approvals [--all]           inspect pending Navasini/Karan approval requests & active grants
   gs approve [REQ_ID] --by navasini|karan
@@ -121,6 +121,14 @@ def _mission(a, db, client, live: bool):
     return FirstOrbitMission(cfg, db, dx, load_catalog()), dx
 
 
+def _cargo(a, db, client, live):
+    from .daemon.biopharma import BiopharmaShuttle, campaign
+    from .daemon.control import Dispatcher, load_catalog
+
+    catalog = load_catalog()
+    return BiopharmaShuttle(campaign(catalog, cash_floor=a.cash_floor), db, Dispatcher(db, client, live), catalog)
+
+
 def _safe_grant_dict(grant) -> dict:
     d = grant.as_dict()
     sig = d.pop("signature", None)
@@ -137,7 +145,12 @@ def cmd_daemon(a) -> int:
               file=sys.stderr)
         return 2
     profile = getattr(a, "profile", "first-orbit")
-    if profile == "nev-blitz":
+    if profile == "cargo-shuttle":
+        # Exclusive use of the lifter and capsule. Do not run a competing first
+        # orbit, fleet build or zero-G return mission against the same hardware.
+        cargo = _cargo(a, db, client, a.live)
+        missions = [FleetScheduler(cargo.dx, [(10, cargo)])]
+    elif profile == "nev-blitz":
         from .daemon.nev_blitz import NevBlitzConfig, build_nev_blitz_scheduler
         cat = load_catalog()
         dx = Dispatcher(db, client, a.live)
@@ -167,6 +180,12 @@ def cmd_plan(a) -> int:
     from .daemon.world import build_world
     _, db, _ = _deps(need_client=False)
     profile = getattr(a, "profile", "first-orbit")
+    if profile == "cargo-shuttle":
+        try:
+            print(json.dumps(_cargo(a, db, None, False).progress(build_world(db)), indent=2, allow_nan=False))
+        finally:
+            db.close()
+        return 0
     if profile == "nev-blitz":
         from .daemon.control import load_catalog
         from .daemon.nev_blitz import NevBlitzConfig, plan_nev_blitz
@@ -692,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_ingest)
 
     def mission_args(sp):
-        sp.add_argument("--profile", choices=["first-orbit", "nev-blitz"], default="first-orbit",
+        sp.add_argument("--profile", choices=["first-orbit", "nev-blitz", "cargo-shuttle"], default="first-orbit",
                         help="automation profile (default: first-orbit)")
         sp.add_argument("--destination", default="leo_return")
         sp.add_argument("--allow-unqualified", action="store_true", help="bind flight software not yet qualified")
@@ -824,6 +843,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("catalog-refresh").set_defaults(fn=cmd_catalog)
 
     a = p.parse_args(argv)
+    if getattr(a, "profile", None) == "cargo-shuttle":
+        if (a.allow_unqualified or a.allow_caution or a.expend_booster or a.destination != "leo_return"
+                or getattr(a, "fault_responder", False)):
+            p.error("cargo-shuttle requires qualified software, clear weather, booster recovery, "
+                    "leo_return and exclusive control of the route")
     _setup_logging(a.verbose)
     return int(a.fn(a) or 0)
 
