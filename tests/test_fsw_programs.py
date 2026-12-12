@@ -301,8 +301,30 @@ def test_site_guardian_fdir_rules():
                                           "health": 0.5, "inv_structural_parts": 3.0}, mem)
     assert "edac_scrub" not in cmd  # SEU count unchanged
     assert cmd["coolant_loop"] == 3 and cmd["duty_cycle"] < 1.0
-    assert cmd["cryocooler_kw"] > 0 and cmd["vent"]["lh2"] > 0
+    # 360 K is past the 345 K throttle: no cryocooler heat onto the bus, vent the boil-off instead.
+    assert cmd["cryocooler_kw"] == 0.0 and cmd["vent"]["lh2"] > 0
     assert cmd["bakeout_kw"] > 0 and cmd["purge_valve_open"] and cmd["auto_repair"]
+
+
+def test_site_guardian_does_not_cook_a_parked_lifter_with_its_cryocooler():
+    """Replay asm-39148 at leo_return (t3392): 280 K bus, 315 kPa methalox ullage, 60 kWh battery.
+
+    The old guardian commanded 114 kW cryocooler (1.15x = ~131 kWt onto a radiator-less bus) and the
+    lifter went 280 K -> 399 K in one tick and died at t3400. Now the cryocooler ramps, backs off with
+    bus temperature, spares an empty battery, and the boil-off is vented instead."""
+    telem = {"bus_temp_k": 279.7, "battery_kwh": 60.0, "battery_cap_kwh": 60.0, "battery_pct": 1.0,
+             "lox_ullage_kpa": 315.0, "lch4_ullage_kpa": 315.0, "fuel_lox_t": 5.5, "fuel_lch4_t": 1.55}
+    cmd, mem = run("albion-site-guardian", telem)
+    assert 0.0 < cmd["cryocooler_kw"] <= 10.0
+    assert cmd["vent"]["lox"] > 0 and cmd["vent"]["lch4"] > 0
+    cmd, mem = run("albion-site-guardian", dict(telem), mem)
+    assert cmd["cryocooler_kw"] <= 20.0  # ramps by <= 10 kW per tick
+    cmd, mem = run("albion-site-guardian", {**telem, "bus_temp_k": 335.0}, mem)
+    assert cmd["cryocooler_kw"] <= 10.01  # 30 kW ramp cap x 1/3 thermal back-off at 335 K
+    cmd, mem = run("albion-site-guardian", {**telem, "bus_temp_k": 350.0}, mem)
+    assert cmd["cryocooler_kw"] == 0.0
+    cmd, mem = run("albion-site-guardian", {**telem, "battery_pct": 0.1, "battery_kwh": 6.0}, mem)
+    assert cmd["cryocooler_kw"] <= 5.0
 
 
 def test_site_guardian_fits_tick_budget():

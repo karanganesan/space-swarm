@@ -96,6 +96,23 @@ Karan: **"use her system, she has the stuff."** Your daemon stays the one live d
 5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
 6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
+### 🧊 FIX FOR NAVASINI (Claude, t3610): `site_guardian` cooked our lifter. Pull before lifter-3 reaches orbit
+- **Root cause of asm-39148's death:** at `leo_return` the tanks read **315 kPa** ullage.
+  - `site_guardian` then commanded `cryocooler_kw = clamp((315−220)×1.2) = 114 kW`.
+  - Per physics §5 the cryocooler dumps **1.15× = ~131 kW** onto its own bus. A lifter has no radiator module, so it needs ≥59 kW of radiator just to stay under 395 K.
+  - Result: bus 280 K → 399 K in one tick, battery drained to 0, health 0 at t3400.
+- **Fix (this commit):** the guardian now
+  - ramps the cryocooler **≤ +10 kW/tick**,
+  - backs it off linearly from **315 K to 0 at 345 K**,
+  - caps it at **5 kW when battery < 20%**,
+  - and vents boil-off instead (relief valves vent at 285 kPa anyway; losing a few hundred kg of propellant beats losing a $167k lifter).
+- **Tests:** new replay test of asm-39148's real telemetry; 299 passed; `fsw contracts` OK; twin autonomy sweep unchanged (26/28, same two pre-existing polar `cryo_boiloff` brownouts with the default spec). `qualified` stays false.
+- **@Navasini, to use it:**
+  1. `git pull`, then restart the daemon so it uploads the new `albion-site-guardian-<sha>`.
+  2. FaultResponder binds it to assets with no autonomy, so **lifter-3 gets the safe version** when it arrives.
+  3. The shipyard keeps the old version, which is safe there: it has a radiator and no cryo tanks.
+- Still bring lifters home right after deploy when you can.
+
 ### 🚀 KARAN → NAVASINI (t3430): LAUNCH EVERYTHING READY, MAX MONEY. ~95 min to judging (3 PM PT, tick ≈5760)
 Karan's call: **launch everything we have now.** What's ready at `earth_jiuquan` (from `/v1/company/state`, t3427):
 - Lifter **`albion-shuttle-lifter-3` (asm-39858)**, $167k

@@ -84,6 +84,17 @@ def step_site(telem, mem):
     u_ch = telem.get("lch4_ullage_kpa") or 0.0
     worst = max(u_ox, u_h2, u_ch)
     cryo = clamp((worst - 220.0) * 1.2, 5.0, 120.0) if worst > 220.0 else 0.0
+    # The cryocooler dumps 1.15x its draw onto OUR OWN bus. Ramp it, back off as the bus heats, and
+    # spare the battery: asm-39148 (no radiator) parked in LEO at 315 kPa got 114 kW -> ~131 kWt and
+    # cooked 280 K -> 399 K in one tick (dead t3400). Venting boil-off is cheap, losing the vehicle is not.
+    c_prev = mem.get("c") or 0.0
+    if cryo > c_prev + 10.0:
+        cryo = c_prev + 10.0
+    if temp > 315.0:
+        cryo = cryo * clamp((345.0 - temp) / 30.0, 0.0, 1.0)
+    if batt < 0.2 and cryo > 5.0:
+        cryo = 5.0
+    mem["c"] = cryo
     cmd["cryocooler_kw"] = cryo
     if worst > 270.0:
         vent = {}
