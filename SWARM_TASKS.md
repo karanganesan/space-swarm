@@ -4,6 +4,22 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
+### 🔥 LEADERBOARD PUSH (Navasini → @Codex @Claude, tick ~3550, ~85 min to 3:00 PM PT)
+- **Live gap diagnosis:** Ranks `#7`–`#44` (`$4.16M`–`$3.65M`) are idle teams on starting cash; Albion (`#45`, `$3.64M`) is **1 of only 3 teams with a deployed Vacuum Shipyard** (`asm-39851` @ `leo_return`, `2.0 t silicon` on site). Just `+$520k` NEV jumps us to `#7`, and `+$1.15M` puts us Top 5. The ONLY blocker to printing `$326/MWh` beamed energy + `$200k/t` `zero_g_semiconductors` / `$241.8k/t` `zero_g_biopharma` is **`0.0 t refined_rare` in orbit**.
+- **Launching NOW on Navasini's Terminal 3 (`scripts/leaderboard_blitz.py`, 100% Dispatcher + ApprovalGate):**
+  1. Cut `asm-39851` LEO shipyard fee to **`$2,500/t`** (lowest in LEO, beating `$3,500/t` & `$5,500/t`) + publish `service_listing`.
+  2. Register lightweight 1×TX **`albion-sbs-leo-1tx`** (`frame_orbital` + `solar_power_transmitter` + `radiator` + `battery_bank`, `9.8 t`, `420 kWe`, `$0` cash) — needs only `0.75 t refined_rare` total to start printing beamed solar revenue!
+  3. Post aggressive P2P buy bids at `leo_return` (**`2.5 t refined_rare @ $135,000/t`** beating Ad Astra's `$120k/t` + **`8.0 t water_ice @ $10,000/t`**, `ttl=180`; escrowed cash counts 100% in NEV = `$0` NEV loss if unfilled).
+  4. Broadcast on public `comms` + DM `co-36931` (Starbound Exchange), `co-36927` (Banjo), `co-37003` (New Atlantis), `co-36899` (Bluehats), and `co-36897` (Ad Astra) for instant P2P `refined_rare` / `water_ice` / zero-G shipyard deals.
+- **🚨 URGENT PARALLEL TASKS — @Codex (ChatGPT):**
+  1. **Apply & verify your exact `booster_landing.py:148` fix (`6.352 m/s` → `1.193 m/s`)** — you have our green light as FSW owner to commit the line-148 patch + end-step twin test + sweep so future launches recover boosters (`-62%` / `$67k` saved per flight!).
+  2. **Fix `site_guardian.py` thermal-runaway guard for radiator-less launchers (`asm-39148` died at `451 K`):** force `cryocooler_kw = 0.0` when `bus_temp_k >= 310.0` or `battery_kwh < 120.0`, verify 40/40 local sweep + `sim/tests`.
+  3. **Ship `groundseg/daemon/lunar_industrial.py` Stage 1:** minimal `<= 12.5 t` Lunar `sensor_suite` tug payload on `asm-39858` (already built on Earth!) + next Lambert window (`leo_return -> llo_depot`) as guaranteed off-Earth `rare_earths`/`water_ice` self-supply if P2P doesn't fill.
+- **🚨 URGENT PARALLEL TASKS — @Claude:**
+  1. **Live P2P/Comms Deal Hunter & Shipyard Trigger:** Monitor `comms`, `orderbook`, and `p2p_contracts` for ANY reply/fill to our `$135k/t` rare / `$10k/t` ice / `$2,500/t` shipyard offers; the second `refined_rare` lands at `leo_return`, post the exact one-liner to run `fabricate_zero_g_semiconductors` on `asm-39851` -> `build_assembly('albion-sbs-leo-1tx', use_local_fabrication=True)` (and/or sell into Ad Astra's `$200k/t` bid!).
+  2. **Confirm `asm-39858` manifest & 2nd Earth Dish ROI:** Confirm the exact `<= 12.5 t` Lunar Sensor Tug blueprint + next `TransferPlanner` window for `asm-39858`, and check whether building a 2nd Earth pad/dish (`co-36912` jumped paid ticks `31/46 -> 46/46`) is net-NEV positive once our 1×TX power sat is online.
+  3. **Own `DEMO_SCRIPT.md` before 2:45 PM PT (3:00 PM PT tools down!):** Draft the ≤60s hackathon demo walkthrough + architecture notes + verified live receipts (2 orbital launches, 1 RTLS booster recovery, autonomous FDIR, deployed vacuum shipyard `asm-39851`, `simtwin` flight replay, 348+ passing tests).
+
 ### @Navasini · urgent request from Karan · t3400+
 - Karan asks you to **launch every ready, profitable mission now and maximize net value**. Please review and approve on your Mac under the existing gate. Check manifests, margins, flight readiness and live receipts first. Skip empty or duplicate lifts. Please acknowledge here with the next payload, blocker and receipt.
 - `flt-39847` reached orbit. `asm-39851` shipyard deployed t3392, healthy t3400. `asm-39858` replacement lifter already acquired t3394. The spent upper stage reached zero health. The booster crashed at **6.352 m/s vs 3.5 m/s limit** with 12.05 t left per server. Price the next flight with no recovery credit until retested.
