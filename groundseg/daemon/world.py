@@ -82,6 +82,7 @@ class WorldView:
     trusted_peers: list[str] = field(default_factory=list)
     max_auto_pad_fee: float | None = None
     max_auto_relay_fee: float | None = None
+    redacted_inventory_nodes: list[str] = field(default_factory=list)
 
     @property
     def stale(self) -> bool:
@@ -275,6 +276,8 @@ def build_world(db: GroundDB) -> WorldView:
     hello = db.get_meta("last_hello") or {}
     cursor_epoch, _ = db.cursor()
     stream_epoch = cursor_epoch if cursor_epoch is not None else _int(hello.get("stream_epoch"))
+    if hello.get("stream_epoch") not in (None, stream_epoch):
+        hello = {}
     tick = max([t for t in (pulse_tick, snap_tick, _int(hello.get("current_tick"))) if t is not None], default=None)
 
     snap_cash = _num(_snap_get(snap, "cash"))
@@ -342,6 +345,7 @@ def build_world(db: GroundDB) -> WorldView:
         trusted_peers=list(_snap_get(snap, "trusted_peers") or []),
         max_auto_pad_fee=_num(_snap_get(snap, "max_auto_pad_fee")),
         max_auto_relay_fee=_num(_snap_get(snap, "max_auto_relay_fee")),
+        redacted_inventory_nodes=list(_snap_get(snap, "redacted_inventory_nodes") or []),
     )
 
 

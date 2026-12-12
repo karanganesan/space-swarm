@@ -335,3 +335,14 @@ def test_targets_are_explicit_and_sized_to_current_stock(db, cat, world):
         CargoShuttleConfig(max_return_t=6)
     with pytest.raises(ValueError):
         CargoShuttleConfig(targets_t={"unknown": 1})
+
+def test_vehicle_reuse_flag_matches_first_stage_only(world):
+    """NEV-blitz looks up veh.reusable before binding the booster program."""
+    from copy import deepcopy
+
+    bp = deepcopy(world.blueprints[BP])
+    assert VehicleModel.from_blueprint(bp).reusable
+    bp["stages"][0]["reusable"] = False
+    bp["stages"][1]["reusable"] = True
+    assert not VehicleModel.from_blueprint(bp).reusable
+    assert not VehicleModel.from_blueprint({}).reusable

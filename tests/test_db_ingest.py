@@ -34,6 +34,9 @@ def test_ingest_is_idempotent_and_fans_out(db):
 
 
 def test_rollback_never_returns_the_previous_epochs_higher_tick(db):
+    from groundseg.daemon.world import build_world
+
+    db.save_state_snapshot(2702, True, {"tick": 2702, "cash": 200, "inventories": {"orb": {"lox": 2}}})
     db.ingest_packets(8, [pkt(3243, "telemetry_pulse", tick=2702, cash=200)], "ws")
     assert db.latest_pulse()["cash"] == 200
     db.record_epoch_reset(9, 8, 3243, 2666, "epoch_changed")
@@ -41,6 +44,11 @@ def test_rollback_never_returns_the_previous_epochs_higher_tick(db):
     db.ingest_packets(9, [pkt(1, "telemetry_pulse", tick=2651, cash=100),
                           pkt(2, "telemetry_pulse", tick=2652, cash=110)], "ws")
     assert db.latest_pulse()["cash"] == 110
+    w = build_world(db)
+    assert w.tick == 2652 and w.cash == 110 and not w.inventories and w.snapshot_tick is None
+    db.save_state_snapshot(2652, True, {"tick": 2652, "redacted_inventory_nodes": ["orb"]})
+    assert build_world(db).redacted_inventory_nodes == ["orb"]
+    assert db.conn.execute("SELECT COUNT(*) FROM state_snapshots").fetchone()[0] == 2
     assert db.conn.execute("SELECT COUNT(*) FROM telemetry_pulses").fetchone()[0] == 3
 
 

@@ -419,18 +419,28 @@ class GroundDB:
                       (tick, int(compact), json.dumps(data), time.time()))
 
     def latest_state_snapshot(self) -> dict | None:
-        row = self.conn.execute("SELECT data FROM state_snapshots ORDER BY id DESC LIMIT 1").fetchone()
+        # Snapshots do not carry an epoch column. After a reset the old inventory
+        # must not override a lower-tick, current pulse in build_world().
+        row = self.conn.execute(
+            "SELECT data FROM state_snapshots WHERE at_wall >= COALESCE(("
+            "SELECT at_wall FROM epochs WHERE prev_epoch IS NOT NULL ORDER BY id DESC LIMIT 1"
+            "), 0) ORDER BY id DESC LIMIT 1"
+        ).fetchone()
         return json.loads(row[0]) if row else None
 
     def latest_pulse(self) -> dict | None:
         # A server rollback can restart the stream at a lower world tick. Never
         # present an old epoch's cash or weather as current during that interval.
         row = self.conn.execute(
-            "SELECT data FROM packets WHERE kind='telemetry_pulse' "
+            "SELECT data, tick FROM packets WHERE kind='telemetry_pulse' "
             "AND stream_epoch=(SELECT CAST(value AS INTEGER) FROM meta WHERE key='stream_epoch') "
             "ORDER BY tick DESC, seq DESC LIMIT 1"
         ).fetchone()
-        return json.loads(row[0]) if row else None
+        if row is None:
+            return None
+        pulse = json.loads(row[0])
+        pulse.setdefault("tick", row[1])
+        return pulse
 
     def receipts_since(self, tick: int) -> list[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM action_receipts WHERE tick>=? ORDER BY seq", (tick,)).fetchall()

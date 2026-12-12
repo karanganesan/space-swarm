@@ -44,6 +44,11 @@ class VehicleModel:
     cargo_capacity_t: float = 0.0
     extras: dict = field(default_factory=dict)
 
+    @property
+    def reusable(self) -> bool:
+        """The booster recovery program applies to the first stage only."""
+        return bool(self.stages and self.stages[0].reusable)
+
     @classmethod
     def from_blueprint(cls, bp: dict) -> "VehicleModel":
         stages = []
