@@ -112,19 +112,21 @@ ORBITAL_FAB_ONLY_MODULES = frozenset({
 
 # Phase A Earth cash-buildable orbital infrastructure PayloadKits (<= 13.5 t Starter Lifter fit, zero off-Earth BOM)
 PHASE_A_ORBITAL_KITS: tuple[dict[str, Any], ...] = (
-    {
-        "name": "albion-leo-fab",
-        "frame": "frame_orbital",
-        "modules": ["fabricator", "solar_array", "radiator", "battery_bank"],
-        "role": "phase_a_orbital_fab",
-        "expected_rev_per_tick_usd": 1_800.0,
-    },
+    # Shipyard first: all three zero-G export recipes require shipyard_core (catalog);
+    # the fabricator cannot run them.
     {
         "name": "albion-leo-shipyard",
         "frame": "frame_orbital",
         "modules": ["shipyard_core", "solar_array", "radiator", "battery_bank"],
         "role": "phase_a_orbital_shipyard",
         "expected_rev_per_tick_usd": 2_400.0,
+    },
+    {
+        "name": "albion-leo-fab",
+        "frame": "frame_orbital",
+        "modules": ["fabricator", "solar_array", "radiator", "battery_bank"],
+        "role": "phase_a_orbital_fab",
+        "expected_rev_per_tick_usd": 1_800.0,
     },
 )
 

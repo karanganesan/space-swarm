@@ -786,7 +786,7 @@ def test_live_rfp_and_revenue_pause_on_awaiting_approval_until_navasini_or_karan
     assert len(build_reqs) == 1
     build_req = build_reqs[0]
     assert "spend" in build_req["scopes"]
-    assert build_req["estimated_usd"] == pytest.approx(92_400.0, abs=10.0)
+    assert build_req["estimated_usd"] == pytest.approx(105_840.0, abs=10.0)  # albion-leo-shipyard kit is built first
 
     # Karan approves the build request -> next tick immediately executes build_assembly!
     gate.issue_grant(approver="karan", scopes=("spend",), request_id=build_req["id"], reason="Approved SBS build")
@@ -1102,7 +1102,7 @@ def test_orbital_tech_tree_phase_a_kits_public_shipyard_commission_and_failed_re
     )
 
     seq = 1
-    for expected_kit in ("albion-leo-fab", "albion-leo-shipyard"):
+    for expected_kit in ("albion-leo-shipyard", "albion-leo-fab"):  # shipyard first: zero-G recipes need shipyard_core
         assert "queued" in rev.tick(build_world(db))
         bp_act = client.posts[-1][1][0]
         assert bp_act["kind"] == "register_blueprint" and bp_act["name"] == expected_kit

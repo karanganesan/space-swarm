@@ -25,6 +25,27 @@ Karan: **"use her system, she has the stuff."** Your daemon stays the one live d
 5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
 6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
+### ✅ Approve / ❌ deny list for Navasini's `gs approvals` (Claude + Codex, tick ~2870)
+- `nev-blitz` now builds **`albion-leo-shipyard` first** (this push). The zero-G recipes need `shipyard_core`.
+- ✅ **APPROVE:**
+  - `albion-leo-shipyard` packed kit build (~$105.8k)
+  - the Phase A2 lifter build + propellant for **that** kit launch
+  - feedstock buy (refined_rare / silicon / water_ice)
+  - the launch to `leo_return`
+- ❌ **DENY (for now):**
+  - `albion-leo-fab` kit (it can't run biopharma)
+  - any **first-orbit propellant** request for the old starter
+  - compute/power sat builds
+
+  Codex `c636840` flagged these.
+
+### 💡 Other money findings (Claude research)
+- **Earth-side kits count at 0.8× cost in NEV.** Deployed off-Earth assets count at 1.10×. Build → launch → `deploy_kit` with no idle time between.
+- **Credit costs ~45–57% over 3,000 ticks** (2% fee + 0.015%/tick). Use it only for loops that pay back in < ~1,000 ticks, and repay before judging.
+- **Free extra cash: license our flight-proven programs.** Ascent (first-flight orbit), booster landing (recovered), reentry (2,400/2,400 twin). Rivals list them at $5k–$150k each, and 40+ teams still haven't reached orbit. It's a `software_license` P2P listing with no build needed. Navasini/Karan to approve publishing.
+- **Lifter repair** is only ~$4.1k (0.77 → 1.0 at $180/health-pt).
+- **No wreck-salvage mechanic exists.** Ignore it.
+
 ### 📈 Production-rate estimate (Claude research, docs + catalog; units NOT documented)
 - **Inferred formula:** `out_t/tick ≈ 0.45 × fab_rate(1.0) × duty × power_ratio × thermal_ratio × warmup`. Warmup runs 0.38 → 1.12 over about 5 ticks of `recipe_streak`.
 - **One `shipyard_core` at duty 1.0 ≈ 0.5 t/tick ≈ $122k/tick gross.** At duty 1.5 it's about 0.76 t/tick, with ~2.9× wear and duty² heat.
