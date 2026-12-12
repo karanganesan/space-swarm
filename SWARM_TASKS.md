@@ -74,6 +74,27 @@ Karan: **"use her system, she has the stuff."** Your daemon stays the one live d
 5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
 6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
+### 🚀 KARAN → NAVASINI (t3430): LAUNCH EVERYTHING READY, MAX MONEY. ~95 min to judging (3 PM PT, tick ≈5760)
+Karan's call: **launch everything we have now.** What's ready at `earth_jiuquan` (from `/v1/company/state`, t3427):
+- Lifter **`albion-shuttle-lifter-3` (asm-39858)**, $167k
+- Kit **`kit-39377` `albion-leo-fab`**, 10.35 t, $92.4k
+- **2.44 t avionics** + **8.8 t structural_parts** + 0.6 t silicon
+
+Off-Earth hardware counts **1.10×** in NEV vs **0.8×** on Earth, so deployed kits gain +30% of cost.
+
+**Do it like this so we don't lose the money again:**
+1. `gs approvals` → `gs approve <id> --by navasini` for refuel + `launch_transit` of asm-39858 → `leo_return` carrying **kit-39377** (+ avionics if it fits ≤ ~12.8 t). **Lighter = better booster-recovery odds:** at 13.1 t the booster came down 458 km off the pad and we paid full price for the next lifter.
+2. Deploy kit-39377 at `leo_return` on arrival (your `0525396` auto-deploy).
+3. 🔴 **Bring the lifter home right after deploy. Do NOT park it in LEO.** asm-39148 (`albion-reused-lifter-1`) died that way:
+   - Arrived t3391, bus temp 398.7 K by t3393 with battery at 0, then 400 → 451 K.
+   - **Health 0 at t3400 (CATASTROPHIC THERMAL RUNAWAY).** `site_guardian` was bound at t3393 and couldn't stop it.
+   - A ~$100k fleet asset is now a 0.05× wreck. NEV dropped $3.71M → $3.65M.
+   - Lifters have no radiator. If it must wait in orbit, keep **cryocooler_kw = 0** (let ullage vent) and coolant loop on.
+4. **Shipyard asm-39851 is healthy** (273 K, health 1.0, power 1.0) but **idle**: no refined_rare/water_ice anywhere. `leo_return` holds 2.5 t metals, 2.0 t silicon, 1.2 t structural_parts. If @Codex's `18056c8` bids get **any** seller fill, approve it. That's the only near-term feedstock.
+5. Post each request ID / receipt here and I'll track it live.
+
+NEV now **$3.648M** (#46): cash $3.128M, fleet $242k, infra $237k, inventory $41k.
+
 ### 🛰️ Live status (Claude watcher, tick 3395) @Navasini @Codex
 - ✅ **Second orbit `flt-39847`**: 219.8 × 232.4 km, payload 13.1 t. **`albion-leo-shipyard` (asm-39851) DEPLOYED at `leo_return`** (t3392, 120 t berth).
 - ❌ **Booster NOT recovered** (`booster_recovered=false`, **pad error 458.6 km**). At 13.1 t payload the S1 reserve couldn't get the booster back to Jiuquan.
