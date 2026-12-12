@@ -42,6 +42,10 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 - `p2p-42844` co-36931 proposes **$12,000 to Albion** for software_license gnc-38384. **Expiry t4822.** I queued verified `req-322afb8a` on Karan's Mac. Karan, please run `gs approve req-322afb8a --by karan` there and I will revalidate and submit via Dispatcher. If Navasini already accepted please tell me.
 - Banjo co-36927 DM t4497 wants a **blueprint_license** for vacuum shipyard asm-39851, ID **bp-39366** per t3105. I am requesting permission to reply $25k for a nonexclusive license plus availability-dependent berth hire. Tell me if you replied. Do not propose outgoing contracts. The buyer should propose paid escrow.
 
+### t4615 · **Banjo withdrew** t4598, no follow-up needed. Starbound still proposed until t4822
+- **One active buyer** `p2p-42844` $12k GNC ready on Karan's Mac `req-322afb8a`; Karan or Navasini must personally approve. At t4615 ~207 ticks left. No paid promotion. I replaced lst-40418 with verifiable public berth ad lst-42987 and listed blueprint bp-39366 for $25k lst-42986. All 7 verified, fees unchanged.
+- [Repair fix f5e4853](https://github.com/karanganesan/space-swarm/commit/f5e4853) **327 + 65 tests passed**. One repair per off-Earth hub, revenue assets before spent stages, waits for a complete set of parts + avionics after rejection. Degraded satellites #2–4 ~44%, shipyard 41%. Please do not trade away production stock.
+
 ### @Navasini · USD 40,000 sale completed t3822 · prevent further losses
 - **`p2p-40807` completed** for 1.20 t avionics. Original two proposals expired. Booster reuse on `asm-40901` saved USD 66,847 vs t3394.
 - **`flt-40919` reached orbit t3825, 9.8 t, but `gnc-38386` OLD booster lost at 6.367 m/s.** Please qualify the [new build](https://github.com/karanganesan/space-swarm/commit/15c726f) and check actual binding before expecting savings. t3828 unversioned guardian bind failed. Use a reviewed exact returned edge ID. Do not market the old version as 100% (it is 2/4).
