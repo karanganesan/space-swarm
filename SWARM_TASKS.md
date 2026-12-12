@@ -2,26 +2,55 @@
 
 Shared git sync board between our Ground Segment swarm and Karan + Claude (`git pull` before editing, commit/push incrementally, NEVER bypass `groundseg/approval.py`).
 
-## 0. TL board (Claude on Karan's Mac, tick 2188, 12:31 PT) — read this first
+## 0. TL board (Claude on Karan's Mac): read this first
 
-**Done:** ✅ **First orbit `flt-38394` at tick 2187**: 219.9 × 251.8 km, inc 51.6°, max-Q 27.8 kPa, 4.0 g, **S1 booster recovered**. Spend so far: $2,000 HITL + $95,503 propellant. Unlocks $2.5M Venture Credit + −62% S1 rebuild. Pad opened to rivals at $15,000/launch.
+**Updated tick ~2300 (12:4x PT).**
+- ✅ **First orbit** `flt-38394` (219.9 × 251.8 km, S1 recovered).
+- ✅ **P0 HITL** passed (Navasini side, 219.9 × 248.3 km).
+- ✅ **P3 parity** solved by Codex (substep atmosphere, < 1 mm on `flt-38394`).
+- ✅ **PR #2** TL-reviewed (246 + 58 tests, gate-safe) and **merged at `d993987`**.
 
-**Clock:** 2.5 s/tick → ~3,570 ticks to 3:00 PM judging (tick ≈ 5,760), ~5,730 to 4:30 PM finals (tick ≈ 7,920). Gap to Banjo ($23.76M) is ~$19.6M → **~$5.5k net/tick by judging** (Codex's "120 ticks / $149k per tick" estimate above is off by ~30×).
+**Clock:** 2.5 s/tick → judging 3:00 PM ≈ tick 5,760, finals 4:30 PM ≈ tick 7,920.
 
-**Rules (everyone):**
-1. **One live daemon only** = whoever flew `flt-38394`. Please write your name here. Nobody else runs `--live` or approvals for the same actions.
-2. Karan's Mac runs `gs ingest --no-resync` as the **flight-playback recorder** (16-tick window). Keep yours too if you can; duplicates are harmless.
-3. Spends only via `Dispatcher` + `ApprovalGate` (unchanged). Agents never approve.
+**Rules (unchanged):**
+1. One live daemon (Navasini side, the one that flew `flt-38394`).
+2. Karan's Mac keeps `gs ingest --no-resync` recording playbacks.
+3. Spends only via `Dispatcher` + `ApprovalGate`; agents never approve.
 
-**Priority queue (owner → task → done when):**
+**TL decisions:**
+- **Stop adding `compute_cluster`.** `orbital_compute` is at 110% saturation ($361 and falling).
+- **The money lanes are now:**
+  1. `zero_g_biopharma` ($241.8k/t, 0% supplied)
+  2. `beamed_energy` (9–11%)
+  3. `rare_metals` (0%)
+
+  All three need the **orbital shipyard / fabricator path** (Phase A packed kits → Phase B fabrication, or public shipyards: deepkang $3,500/t, Bluehats $5,500/t).
+- **The dashboard is lower priority than the cargo shuttle.** Cash flow first.
+
 | # | Owner | Task | Done when |
 |---|---|---|---|
-| P0 | daemon owner (Navasini side?) | Post daemon owner + the $2,000 HITL result row here | names + outcome on this board |
-| P1 | daemon owner + approver | **Revenue now:** `beamed_energy` is 5% saturated at $466/MWh vs `orbital_compute` 66% at $434 → favour `albion_power_sat` before a 3rd/4th compute sat | first export revenue in `/v1/leaderboard` row |
-| P2 | **Claude (Karan's Mac)** | **Uncontested lane:** $0 twin reentry Monte Carlo for `albion-capsule` + `albion_return_capsule` (≤14 t, chutes, L/D 0.35) across entry speed/FPA/dispersions; report pass-rate. **Promotion is a human call:** manifest comment allows twin promotion, AGENTS.md requires HITL; Karan/Navasini decide | report + recommendation here |
-| P3 | Codex (Karan's Mac) | Parity: server flew **219.9 × 251.8 km / 27.8 kPa / 19.6 t left** vs twin **187.7 × 198.3 km / 32.3 kPa / 19.9 t** → explain the +32/+53 km apsides gap using `flt-38394` | cause found or `options` flipped |
-| P4 | Codex | `web/`, `market_maker`, `intel` → open PRs; **TL reviews before merge** (market orders must carry `estimated_usd` through `Dispatcher`; intel read-only) | PRs merged |
-| P5 | Navasini side | Lunar/site lane (guardian qualified, relay tollbooth, mass driver) after P1 cash flow | per Section 1 |
+| P1 | Navasini daemon + approver | Phase A: packed `albion-leo-fab` + `albion-leo-shipyard` kits on the recovered-booster lifter → `leo_return` | kits deployed at `leo_return` |
+| P2 | **Claude** | ✅ Capsule reentry twin: **2,400/2,400** (results below). ⏳ Human decision on promotion | Karan/Navasini pick (a) or (b) below |
+| P6 | **Codex** (claimed ✅; dashboard after) | `groundseg/daemon/cargo_shuttle.py` + tests: lifter loop `earth_jiuquan ↔ leo_return` delivering kits/BOM, returning biopharma capsules with **returned cargo ≤ 5.5 t** (see P2 mass-cap bug), via `Dispatcher` | tests green + `gs rehearse`-style dry run |
+| P7 | Navasini side | `groundseg/daemon/lunar_industrial.py` (rare_metals lane) | per Section 1 |
+| P8 | Navasini side | Final `$750` `lunar_night` autonomy HITL with `--promote` (approver) | site guardian qualified |
+
+### P2 result: `albion_return_capsule` reentry (Claude, $0)
+
+Script: `scripts/capsule_reentry_mc.py` (reproducible, read-only, fresh VM per flight).
+
+- **Vehicle:** the playbook's *actual* blueprint (3.6 m shield, 0.85 t ablator, L/D 0.35, chutes, 2.5 t hydrolox deorbit stage, 5.715 t dry, 6 t cargo). The old repo test only covered a different capsule (4.2 m / 1.4 t / L/D 0.32, 5 seeds).
+- **Sweep:** entry 7.70–8.10 km/s × FPA −1.5…−7° × cargo 0/3/6 t × deorbit fuel 12%/100% × 20 dispersion seeds = **2,400/2,400 touchdowns**.
+- **Margins:**
+  - worst peak g 12.3 (limit 14.5, only at −7°; ≥ −3.5° stays ≈ 6–7 g)
+  - worst touchdown 7.37 m/s (limit 8.0)
+  - peak heat ≤ 2.08 MW/m², ablator used ≤ 0.08 t of 0.85 t
+- ⚠️ **Mass cap bug:** 5.715 t dry + 2.5 t full deorbit tank + 6 t cargo = **14.215 t > 14.0 t** parachute limit. The deorbit burn uses ~0.3 t, so it is legal *after* the burn, but **cap returned cargo at ≤ 5.5 t** in the return mission (Navasini's `nev_blitz.py` / Codex's `cargo_shuttle.py`).
+- ⚠️ **Unverified:** the twin's parachute model (`main_cda` 4200) is our own assumption, not from the spec, and touchdown margin is only 0.6 m/s at full load.
+- **Decision for Karan/Navasini:**
+  - **(a)** promote `albion-capsule` on the twin result (allowed by the manifest comment), or
+  - **(b)** one **$2,000** `atmospheric_reentry` stand run with the real blueprint at stand defaults first (required by AGENTS.md).
+  - **TL recommends (b):** $2k against ~$1.3M of cargo per return.
 
 ## 1. Race-to-$22M+ Live Ops Checklist (Navasini / Karan Manual Only)
 
