@@ -1,20 +1,9 @@
 """Albion edge site autonomy (def step_site(telem, mem)) - FDIR + thermal/power/cryo housekeeping.
 
-Status: UNQUALIFIED (lint + decision-level tests only; not run on the $750 autonomy stand).
+Hardened with predictive pre-eclipse battery reservation (ticks_to_lighting_change),
+multi-tick pre-CME safe-moding (cme_eta_ticks), and coolant loop A/B failover.
 
-Runs once per tick on every off-Earth active asset (mandatory for robotics/industry). Budget:
-2,400 ops/tick, 16 KiB mem. If this raises or sel_latched stays set, the previous actuators stay
-latched at full draw, so every rule is simple, bounded, and reads telemetry with defaults.
-
-Priority order (later rules may override earlier ones):
-  1 radiation / avionics : sel_latched -> avionics_power_cycle; SEU count rising -> edac_scrub
-  2 conjunctions/debris  : collision_risk_pct or orbital_conjunction -> evade_conjunction
-  3 thermal              : heater below T_COLD, radiator loops (dual when hot), duty throttle when hot
-  4 power                : duty_cycle scaled by battery state and upcoming darkness / CME
-  5 cryogenics           : cryocooler on ullage rise, vent above VENT_KPA (relief at 285 kPa)
-  6 industry wear        : drill bakeout on glaze, slow drill when bit hot, purge fouled stacks,
-                           EDS dust sweep on coated arrays, gimbal dither
-  7 health               : auto_repair below REPAIR_BELOW when parts are on hand
+Budget: 2,400 ops/tick, 16 KiB mem.
 """
 import math
 
@@ -22,6 +11,7 @@ T_COLD = 250.0
 T_WARM = 300.0
 T_HOT = 335.0
 T_RUNAWAY = 380.0
+BATT_CRIT = 0.15
 BATT_LOW = 0.25
 BATT_OK = 0.55
 ULLAGE_COOL = 220.0
@@ -52,7 +42,8 @@ def step_site(telem, mem):
     if num(telem, "sel_latched", False):
         cmd["avionics_power_cycle"] = True
     seu = num(telem, "edac_seu_count", 0)
-    if seu > mem.get("seu", 0) or num(telem, "flare_active", False):
+    flare = num(telem, "flare_active", False)
+    if seu > mem.get("seu", 0) or flare:
         cmd["edac_scrub"] = True
     mem["seu"] = seu
 
@@ -60,37 +51,68 @@ def step_site(telem, mem):
     if num(telem, "collision_risk_pct", 0.0) > RISK_EVADE or num(telem, "in_conjunction", False):
         cmd["evade_conjunction"] = True
 
-    # 3 thermal
+    # 3 thermal & coolant loop failover
     duty = 1.0
     if temp < T_COLD:
         cmd["heater_kw"] = clamp((T_COLD + 10.0 - temp) * 1.5, 2.0, 150.0)
-        cmd["coolant_loop"] = 1
+        loop = 1
     elif temp < T_WARM:
         cmd["heater_kw"] = 0.0
-        cmd["coolant_loop"] = 1
+        loop = 1
     else:
         cmd["heater_kw"] = 0.0
-        cmd["coolant_loop"] = 3
+        loop = 3
         if temp > T_HOT:
             duty = clamp(1.0 - (temp - T_HOT) / (T_RUNAWAY - T_HOT), 0.0, 1.0)
     loop_a = num(telem, "loop_a_kpa", 250.0)
     loop_b = num(telem, "loop_b_kpa", 250.0)
-    if cmd["coolant_loop"] == 3 and loop_a < 120.0:
-        cmd["coolant_loop"] = 2
-    if cmd["coolant_loop"] == 3 and loop_b < 120.0:
-        cmd["coolant_loop"] = 1
+    if loop == 3:
+        if loop_a < 120.0 and loop_b >= 120.0:
+            loop = 2
+        elif loop_b < 120.0 and loop_a >= 120.0:
+            loop = 1
+    elif loop == 1 and loop_a < 120.0 and loop_b >= 120.0:
+        loop = 2
+    elif loop == 2 and loop_b < 120.0 and loop_a >= 120.0:
+        loop = 1
+    cmd["coolant_loop"] = loop
 
-    # 4 power
-    dark_soon = num(telem, "ticks_to_lighting_change", 99) <= 1 and num(telem, "solar_flux", 1.0) > 0.05
-    if batt < BATT_LOW:
+    # 4 power: battery protection, predictive pre-eclipse reservation, and pre-CME safe-moding
+    t_light = num(telem, "ticks_to_lighting_change", 99)
+    sun = num(telem, "solar_flux", 1.0)
+    cme_eta = num(telem, "cme_eta_ticks", 99)
+
+    if batt < BATT_CRIT:
+        duty = min(duty, 0.05)
+    elif batt < BATT_LOW:
         duty = min(duty, 0.2)
     elif batt < BATT_OK:
         duty = min(duty, 0.6)
-    if dark_soon and batt < 0.9:
-        duty = min(duty, 0.5)
-    if num(telem, "cme_eta_ticks", 99) <= 1:
-        duty = min(duty, 0.4)
+
+    # Predictive pre-eclipse battery reservation while sunlit
+    if sun > 0.05:
+        if t_light <= 1 and batt < 0.95:
+            duty = min(duty, 0.25 if batt < 0.70 else 0.45)
+        elif t_light <= 2 and batt < 0.90:
+            duty = min(duty, 0.40 if batt < 0.65 else 0.65)
+        elif t_light <= 4 and batt < 0.80:
+            duty = min(duty, 0.60 if batt < 0.55 else 0.80)
+    else:
+        # In eclipse: conserve battery across remaining dark ticks for survival heaters
+        if t_light > 3 and batt < 0.65:
+            duty = min(duty, 0.15 if batt < 0.40 else 0.35)
+
+    # Pre-CME & active solar flare safe-moding
+    if flare or cme_eta <= 0:
+        duty = min(duty, 0.25)
         cmd["edac_scrub"] = True
+    elif cme_eta <= 1:
+        duty = min(duty, 0.40)
+        cmd["edac_scrub"] = True
+    elif cme_eta <= 3:
+        cmd["edac_scrub"] = True
+        duty = min(duty, 0.65 if batt < 0.85 else 0.80)
+
     if num(telem, "has_active_fault", False):
         duty = min(duty, 0.5)
     cmd["duty_cycle"] = duty
@@ -121,7 +143,7 @@ def step_site(telem, mem):
         cmd["drill_rpm"] = 40.0
     if num(telem, "stack_fouling", 0.0) > FOULING:
         cmd["purge_valve_open"] = True
-    if num(telem, "solar_dust_coat", 0.0) > DUST and batt > 0.3:
+    if num(telem, "solar_dust_coat", 0.0) > DUST and batt > 0.35 and not (sun > 0.05 and t_light <= 1 and batt < 0.70):
         cmd["eds_dust_sweep_kw"] = 10.0
     cmd["gimbal_dither"] = num(telem, "solar_dust_coat", 0.0) > DUST
 

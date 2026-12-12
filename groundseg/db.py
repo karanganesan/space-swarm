@@ -176,6 +176,20 @@ CREATE TABLE IF NOT EXISTS hitl_runs (
   data TEXT NOT NULL, at_wall REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hitl_runs_prog ON hitl_runs(program_name, at_wall);
+
+CREATE TABLE IF NOT EXISTS approval_requests (
+  id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, scopes TEXT NOT NULL,
+  intent TEXT, summary TEXT, actions TEXT, estimated_usd REAL NOT NULL DEFAULT 0.0,
+  status TEXT NOT NULL, created_at REAL NOT NULL, resolved_at REAL,
+  resolved_by TEXT, grant_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS approval_grants (
+  id TEXT PRIMARY KEY, approver TEXT NOT NULL, scopes TEXT NOT NULL,
+  max_usd REAL NOT NULL, spent_usd REAL NOT NULL DEFAULT 0.0,
+  request_id TEXT, idempotency_key TEXT, reason TEXT, signature TEXT,
+  created_at REAL NOT NULL, expires_at REAL NOT NULL, revoked_at REAL
+);
 """
 
 

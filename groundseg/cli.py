@@ -2,8 +2,14 @@
 
   gs status                      $0 handshake + local DB / mission summary
   gs ingest                      run the persistent stream ingestor (foreground)
-  gs daemon [--live]             run the control daemon (dry-run unless --live)
-  gs plan                        preview every remaining first-orbit step from the DB world view
+  gs daemon [--live] [--profile first-orbit|nev-blitz]
+                                 run the control daemon (dry-run unless --live)
+  gs plan [--profile first-orbit|nev-blitz]
+                                 preview mission plan from the DB world view
+  gs approvals [--all]           inspect pending Navasini/Karan approval requests & active grants
+  gs approve [REQ_ID] --by navasini|karan
+                                 interactive TTY-only human approval (agents blocked)
+  gs revoke GRANT_ID             immediately revoke an active approval grant
   gs azimuth --target leo_return [--spaceport earth_jiuquan]
   gs transfer --from leo_return --to mars [--window 2200] [--now N] [--mode lambert]
   gs comms --node llo_depot [--tick N] [--dish-lon 100.3] [--horizon 64]
@@ -13,6 +19,7 @@
   gs markets [--node N]          macro demand curves + P2P orderbook summary from SQLite
   gs rfps                        open sealed-bid RFPs from SQLite
   gs nev                         NEV & revenue trend report from SQLite
+  gs playbook [--json]           offline $0 winning NEV playbook & 4-curve allocator from SQLite
   gs mcp                         run the local $0 stdio JSON-RPC 2.0 MCP server
   gs resync --yes                one compact cold-recovery snapshot (DSN-metered: 2 free / 16 ticks)
   gs ephem-check                 ephemeris residuals vs catalog state vectors
@@ -22,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -110,19 +118,44 @@ def _mission(a, db, client, live: bool):
     return FirstOrbitMission(cfg, db, dx, load_catalog()), dx
 
 
+def _safe_grant_dict(grant) -> dict:
+    d = grant.as_dict()
+    sig = d.pop("signature", None)
+    d["signed"] = bool(sig)
+    return d
+
+
 def cmd_daemon(a) -> int:
-    from .daemon.control import Daemon, FaultResponder, load_catalog
+    from .daemon.control import Daemon, Dispatcher, FaultResponder, FirstOrbitConfig, load_catalog
     from .daemon.missions import FleetScheduler
     _, db, client = _deps()
     if a.live and not a.i_understand_live:
         print("--live posts real actions that spend in-game cash. Re-run with --live --i-understand-live.",
               file=sys.stderr)
         return 2
-    m, dx = _mission(a, db, client, a.live)
-    missions = [m]
-    if getattr(a, "fault_responder", False):
-        fr = FaultResponder(db, dx, allow_unqualified=a.allow_unqualified)
-        missions = [FleetScheduler(dx, [(10, m)], fault_responder=fr)]
+    profile = getattr(a, "profile", "first-orbit")
+    if profile == "nev-blitz":
+        from .daemon.nev_blitz import NevBlitzConfig, build_nev_blitz_scheduler
+        cat = load_catalog()
+        dx = Dispatcher(db, client, a.live)
+        fo_cfg = FirstOrbitConfig(
+            destination=a.destination,
+            allow_unqualified=a.allow_unqualified,
+            allow_caution_weather=a.allow_caution,
+            recover_booster=not a.expend_booster,
+            cash_floor_usd=a.cash_floor,
+        )
+        blitz_cfg = NevBlitzConfig(
+            cash_floor_usd=a.cash_floor,
+            allow_unqualified=a.allow_unqualified,
+        )
+        missions = [build_nev_blitz_scheduler(db, dx, cat, first_orbit_cfg=fo_cfg, blitz_cfg=blitz_cfg)]
+    else:
+        m, dx = _mission(a, db, client, a.live)
+        missions = [m]
+        if getattr(a, "fault_responder", False):
+            fr = FaultResponder(db, dx, allow_unqualified_autonomy=a.allow_unqualified)
+            missions = [FleetScheduler(dx, [(10, m)], fault_responder=fr)]
     Daemon(db, client, live=a.live, missions=missions, period_s=a.period).run(iterations=a.iterations)
     return 0
 
@@ -130,11 +163,96 @@ def cmd_daemon(a) -> int:
 def cmd_plan(a) -> int:
     from .daemon.world import build_world
     _, db, _ = _deps(need_client=False)
+    profile = getattr(a, "profile", "first-orbit")
+    if profile == "nev-blitz":
+        from .daemon.control import load_catalog
+        from .daemon.nev_blitz import NevBlitzConfig, plan_nev_blitz
+        blitz_cfg = NevBlitzConfig(
+            cash_floor_usd=a.cash_floor,
+            allow_unqualified=a.allow_unqualified,
+        )
+        out = plan_nev_blitz(db, load_catalog(), blitz_cfg=blitz_cfg)
+        print(json.dumps(out, indent=2, default=str))
+        return 0
     m, _ = _mission(a, db, None, live=False)
     w = build_world(db)
     print(json.dumps({"tick": w.tick, "mission_step": m.state.get("step"), "preview": m.preview(w)}, indent=2,
                      default=str))
     return 0
+
+
+def cmd_approvals(a) -> int:
+    from .approval import ApprovalGate, authorized_approvers
+    db = _local_db()
+    try:
+        gate = ApprovalGate(db)
+        reqs = gate.list_requests(status=None if a.all else "pending")
+        grants = [_safe_grant_dict(g) for g in gate.list_grants(active_only=not a.all)]
+    finally:
+        db.close()
+    out = {
+        "authorized_approvers": sorted(n for n in authorized_approvers() if n != "karen"),
+        "pending_requests": reqs,
+        "active_grants": grants,
+    }
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def cmd_approve(a) -> int:
+    from .approval import ApprovalGate, prompt_human_approval
+    db = _local_db()
+    try:
+        gate = ApprovalGate(db)
+        req_id = a.request_id
+        scopes: tuple[str, ...]
+        max_usd = float(a.max_usd) if a.max_usd is not None else 0.0
+        reason = a.reason or ""
+        if req_id:
+            req = gate.get_request(req_id)
+            if req is None:
+                print(f"approval request {req_id!r} not found", file=sys.stderr)
+                return 2
+            req_scopes = tuple(json.loads(req["scopes"]))
+            if a.scope:
+                scopes = tuple(sorted(set(s.strip().lower() for s in a.scope.split(",") if s.strip()) | set(req_scopes)))
+            else:
+                scopes = req_scopes
+            max_usd = max(max_usd, float(req["estimated_usd"] or 0.0))
+            if not reason:
+                reason = req.get("intent") or req.get("summary") or ""
+        else:
+            raw_scope = a.scope or "launch,spend"
+            scopes = tuple(sorted({s.strip().lower() for s in raw_scope.split(",") if s.strip()}))
+        try:
+            grant = prompt_human_approval(
+                gate,
+                approver=a.by,
+                scopes=scopes,
+                max_usd=max_usd,
+                ttl_seconds=float(a.ttl_minutes) * 60.0,
+                reason=reason,
+                request_id=req_id,
+            )
+        except (PermissionError, ValueError, KeyError) as exc:
+            print(f"APPROVAL DENIED: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(_safe_grant_dict(grant), indent=2, default=str))
+        return 0
+    finally:
+        db.close()
+
+
+def cmd_revoke(a) -> int:
+    from .approval import ApprovalGate
+    db = _local_db()
+    try:
+        gate = ApprovalGate(db)
+        revoked = gate.revoke_grant(a.grant_id)
+    finally:
+        db.close()
+    print(json.dumps({"grant_id": a.grant_id, "revoked": revoked}, indent=2))
+    return 0 if revoked else 1
 
 
 def cmd_azimuth(a) -> int:
@@ -234,30 +352,78 @@ def cmd_fsw(a) -> int:
 
 
 def cmd_qualify(a) -> int:
+    from .approval import ApprovalGate, HumanApprovalRequired, prompt_human_approval
     from .fsw import qualify as Q
     _, db, client = _deps(need_client=True)
+    gate = ApprovalGate(db)
     if a.stand == "flight":
         seeds: tuple[int | None, ...] = (None,)
         if a.seeds:
             seeds = tuple(None if s.strip().lower() in ("none", "nominal", "") else int(s.strip())
                           for s in a.seeds.split(","))
-        rep = Q.qualify_flight(
-            db, client, a.name, a.blueprint,
-            body_node_id=a.body, spaceport_id=a.spaceport, wind_shear_ms=a.wind_shear,
-            launch_azimuth_deg=a.az, payload_mass_t=a.payload,
-            booster_program_name=a.booster, entry_speed_ms=a.entry_speed,
-            entry_fpa_deg=a.entry_fpa, fuel_fraction=a.fuel_fraction,
-            seeds=seeds, accept_fee_usd=a.accept_fee, promote_on_pass=a.promote,
-        )
+        worst_usd = Q.estimate_qualification_cost("flight", len(seeds))
+        grant = gate.find_valid_grant(("hitl",), estimated_usd=worst_usd)
+        if grant is None and getattr(a, "approver", None):
+            try:
+                grant = prompt_human_approval(
+                    gate,
+                    approver=a.approver,
+                    scopes=("hitl",),
+                    max_usd=worst_usd,
+                    ttl_seconds=float(getattr(a, "ttl_minutes", 30.0)) * 60.0,
+                    reason=f"CLI qualify flight {a.name} ({len(seeds)} run(s))",
+                )
+            except (PermissionError, ValueError) as exc:
+                print(f"APPROVAL DENIED: {exc}", file=sys.stderr)
+                return 2
+        try:
+            rep = Q.qualify_flight(
+                db, client, a.name, a.blueprint,
+                body_node_id=a.body, spaceport_id=a.spaceport, wind_shear_ms=a.wind_shear,
+                launch_azimuth_deg=a.az, payload_mass_t=a.payload,
+                booster_program_name=a.booster, entry_speed_ms=a.entry_speed,
+                entry_fpa_deg=a.entry_fpa, fuel_fraction=a.fuel_fraction,
+                seeds=seeds, accept_fee_usd=a.accept_fee, promote_on_pass=a.promote,
+                approval=grant, approval_gate=gate,
+            )
+        except HumanApprovalRequired as exc:
+            print(f"APPROVAL REQUIRED (request_id={exc.request_id}): {exc}", file=sys.stderr)
+            return 2
+        except PermissionError as exc:
+            print(f"PERMISSION DENIED: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps(rep, indent=2, default=str))
         return 0 if rep.get("passed") else 1
     if a.stand == "autonomy":
         scenarios = tuple(s.strip() for s in a.scenarios.split(",") if s.strip()) if a.scenarios else Q.AUTONOMY_SCENARIOS
-        rep = Q.qualify_autonomy(
-            db, client, a.name,
-            scenarios=scenarios, ticks=a.ticks, seed=a.seed,
-            accept_fee_usd=a.accept_fee, promote_on_pass=a.promote,
-        )
+        worst_usd = Q.estimate_qualification_cost("autonomy", len(scenarios))
+        grant = gate.find_valid_grant(("hitl",), estimated_usd=worst_usd)
+        if grant is None and getattr(a, "approver", None):
+            try:
+                grant = prompt_human_approval(
+                    gate,
+                    approver=a.approver,
+                    scopes=("hitl",),
+                    max_usd=worst_usd,
+                    ttl_seconds=float(getattr(a, "ttl_minutes", 30.0)) * 60.0,
+                    reason=f"CLI qualify autonomy {a.name} ({len(scenarios)} scenario(s))",
+                )
+            except (PermissionError, ValueError) as exc:
+                print(f"APPROVAL DENIED: {exc}", file=sys.stderr)
+                return 2
+        try:
+            rep = Q.qualify_autonomy(
+                db, client, a.name,
+                scenarios=scenarios, ticks=a.ticks, seed=a.seed,
+                accept_fee_usd=a.accept_fee, promote_on_pass=a.promote,
+                approval=grant, approval_gate=gate,
+            )
+        except HumanApprovalRequired as exc:
+            print(f"APPROVAL REQUIRED (request_id={exc.request_id}): {exc}", file=sys.stderr)
+            return 2
+        except PermissionError as exc:
+            print(f"PERMISSION DENIED: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps(rep, indent=2, default=str))
         return 0 if rep.get("passed") else 1
     return 2
@@ -314,6 +480,66 @@ def cmd_nev(a) -> int:
     return 0
 
 
+def _format_playbook_text(rep: dict) -> str:
+    lines = [
+        f"=== ALBION WINNING NEV PLAYBOOK (tick={rep.get('tick')}, port={rep.get('home_spaceport_id')}) ===",
+        (
+            f"Cash: ${float(rep.get('available_cash_usd') or 0.0):,.0f} | "
+            f"Credit headroom: ${float(rep.get('credit_headroom_usd') or 0.0):,.0f} | "
+            f"Orbit: {bool(rep.get('earth_orbit_achieved'))} | "
+            f"Recovered boosters: {int(rep.get('recovered_boosters') or 0)}"
+        ),
+    ]
+    ranked = rep.get("ranked_plays") or []
+    lines.append(f"\nRanked Plays ({len(ranked)}):")
+    for idx, p in enumerate(ranked, 1):
+        if isinstance(p, dict):
+            name = p.get("name") or p.get("title") or p.get("play_id") or p.get("kind") or f"play-{idx}"
+            curve = p.get("curve") or p.get("category") or ""
+            score = p.get("score")
+            cost = p.get("est_cost_usd") if p.get("est_cost_usd") is not None else p.get("capex_usd")
+            payback = p.get("payback_ticks")
+            parts = [f"  {idx}. {name}"]
+            if curve:
+                parts.append(f"[{curve}]")
+            if score is not None:
+                parts.append(f"score={float(score):.2f}")
+            if cost is not None:
+                parts.append(f"cost=${float(cost):,.0f}")
+            if payback is not None:
+                parts.append(f"payback={float(payback):.1f}t")
+            lines.append(" ".join(parts))
+            reason = p.get("reason") or p.get("summary")
+            if reason:
+                lines.append(f"     {reason}")
+        else:
+            lines.append(f"  {idx}. {p}")
+    alerts = rep.get("diversification_alerts") or []
+    if alerts:
+        lines.append("\nDiversification Alerts:")
+        for al in alerts:
+            lines.append(f"  - {al}")
+    reminder = rep.get("approval_reminder")
+    if reminder:
+        lines.append(f"\nApproval Gate: {reminder}")
+    return "\n".join(lines)
+
+
+def cmd_playbook(a) -> int:
+    from .daemon.control import load_catalog
+    from .strategy.playbook import recommend_next_plays
+    db = _local_db()
+    try:
+        rep = recommend_next_plays(db, load_catalog())
+    finally:
+        db.close()
+    if a.json:
+        print(json.dumps(rep, indent=2, default=str))
+    else:
+        print(_format_playbook_text(rep))
+    return 0
+
+
 def cmd_mcp(a) -> int:
     from .daemon.control import load_catalog
     from .mcp_server import serve_stdio
@@ -325,16 +551,68 @@ def cmd_mcp(a) -> int:
     return 0
 
 
+def _call_telemetry_snapshot(client, *, compact: bool, approval):
+    try:
+        sig = inspect.signature(client.telemetry_snapshot)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs = {"compact": compact, "i_accept_dsn_metering": True}
+        if has_var_kw or "approval" in params:
+            kwargs["approval"] = approval
+        if has_var_kw or "require_approval" in params:
+            kwargs["require_approval"] = True
+        return client.telemetry_snapshot(**kwargs)
+    except (TypeError, ValueError):
+        return client.telemetry_snapshot(compact=compact, i_accept_dsn_metering=True)
+
+
 def cmd_resync(a) -> int:
+    from .approval import ApprovalGate, HumanApprovalRequired, prompt_human_approval
     cfg, db, client = _deps()
     if not a.yes:
         print("cold-recovery snapshots are DSN-metered (2 compact free per 16 ticks); pass --yes", file=sys.stderr)
         return 2
-    snap = client.telemetry_snapshot(compact=True, i_accept_dsn_metering=True)
+    compact = not getattr(a, "full", False)
+    gate = ApprovalGate(db)
+    grant = gate.find_valid_grant(("resync",))
+    if grant is None and getattr(a, "approver", None):
+        try:
+            grant = prompt_human_approval(
+                gate,
+                approver=a.approver,
+                scopes=("resync",),
+                max_usd=25000.0 if not compact else 0.0,
+                ttl_seconds=1800.0,
+                reason=f"CLI cold-recovery resync ({'compact' if compact else 'full'})",
+            )
+        except (PermissionError, ValueError) as exc:
+            print(f"APPROVAL DENIED: {exc}", file=sys.stderr)
+            return 2
+    if grant is None:
+        req_id = gate.record_request(
+            scopes=("resync",),
+            intent=f"cold-recovery resync ({'compact' if compact else 'full'})",
+            summary=f"DSN-metered telemetry snapshot (compact={compact})",
+            estimated_usd=0.0 if compact else 25000.0,
+        )
+        print(
+            f"APPROVAL REQUIRED (request_id={req_id}): Human approval from Navasini or Karan is required "
+            f"for cold-recovery resyncs. Run: gs approve {req_id} --by navasini|karan",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        snap = _call_telemetry_snapshot(client, compact=compact, approval=grant)
+    except HumanApprovalRequired as exc:
+        print(f"APPROVAL REQUIRED: {exc}", file=sys.stderr)
+        return 2
     snap.pop("team", None)
     if isinstance(snap.get("company"), dict):
         snap["company"].pop("team_hash", None)
-    db.save_state_snapshot(int(snap.get("tick", 0)), True, snap)
+    db.save_state_snapshot(int(snap.get("tick", 0)), compact, snap)
+    fee = float(snap.get("dsn_downlink_fee_charged") or 0.0)
+    if fee > 0.0:
+        gate.consume(grant, fee)
     print(json.dumps({"tick": snap.get("tick"), "dsn_fee": snap.get("dsn_downlink_fee_charged"),
                       "assemblies": list((snap.get("assemblies") or {}).keys())}, indent=2))
     return 0
@@ -369,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_ingest)
 
     def mission_args(sp):
+        sp.add_argument("--profile", choices=["first-orbit", "nev-blitz"], default="first-orbit",
+                        help="automation profile (default: first-orbit)")
         sp.add_argument("--destination", default="leo_return")
         sp.add_argument("--allow-unqualified", action="store_true", help="bind flight software not yet qualified")
         sp.add_argument("--allow-caution", action="store_true", help="launch in 'caution' weather")
@@ -386,6 +666,21 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("plan")
     mission_args(s)
     s.set_defaults(fn=cmd_plan)
+
+    s = sub.add_parser("approvals")
+    s.add_argument("--all", action="store_true", help="include resolved requests and expired/revoked grants")
+    s.set_defaults(fn=cmd_approvals)
+    s = sub.add_parser("approve")
+    s.add_argument("request_id", nargs="?", default=None, help="specific pending request ID (e.g. req-a1b2c3d4)")
+    s.add_argument("--by", required=True, help="authorized human approver: navasini or karan")
+    s.add_argument("--scope", default=None, help="comma-separated scopes: launch,spend,hitl,resync,all")
+    s.add_argument("--max-usd", type=float, default=None, help="maximum USD budget for this grant")
+    s.add_argument("--ttl-minutes", type=float, default=30.0, help="grant expiration in minutes (default: 30)")
+    s.add_argument("--reason", default="", help="operator justification recorded in audit log")
+    s.set_defaults(fn=cmd_approve)
+    s = sub.add_parser("revoke")
+    s.add_argument("grant_id", help="grant ID to revoke (e.g. apr-...)")
+    s.set_defaults(fn=cmd_revoke)
 
     s = sub.add_parser("azimuth")
     s.add_argument("--target", required=True)
@@ -431,6 +726,8 @@ def main(argv: list[str] | None = None) -> int:
     qf.add_argument("--seeds", default=None, help="comma-separated dispersion seeds, e.g. 'none,1,2'")
     qf.add_argument("--accept-fee", type=float, default=0.0, help="explicit USD fee budget ($2,000/run)")
     qf.add_argument("--promote", action="store_true", help="set qualified=true in manifest.json on full pass")
+    qf.add_argument("--approver", default=None, help="inline interactive TTY human approver: navasini|karan")
+    qf.add_argument("--ttl-minutes", type=float, default=30.0, help="inline approval TTL in minutes (default: 30)")
     qf.set_defaults(fn=cmd_qualify)
     qa = qsub.add_parser("autonomy")
     qa.add_argument("name")
@@ -439,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
     qa.add_argument("--seed", type=int, default=42)
     qa.add_argument("--accept-fee", type=float, default=0.0, help="explicit USD fee budget ($750/scenario)")
     qa.add_argument("--promote", action="store_true", help="set qualified=true in manifest.json on full pass")
+    qa.add_argument("--approver", default=None, help="inline interactive TTY human approver: navasini|karan")
+    qa.add_argument("--ttl-minutes", type=float, default=30.0, help="inline approval TTL in minutes (default: 30)")
     qa.set_defaults(fn=cmd_qualify)
 
     s = sub.add_parser("dashboard")
@@ -452,10 +751,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--tick", type=int, default=None)
     s.set_defaults(fn=cmd_rfps)
     sub.add_parser("nev").set_defaults(fn=cmd_nev)
+    s = sub.add_parser("playbook")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_playbook)
     sub.add_parser("mcp").set_defaults(fn=cmd_mcp)
 
     s = sub.add_parser("resync")
     s.add_argument("--yes", action="store_true")
+    s.add_argument("--full", action="store_true", help="request full (non-compact) snapshot")
+    s.add_argument("--approver", default=None, help="inline interactive TTY human approver: navasini|karan")
     s.set_defaults(fn=cmd_resync)
     sub.add_parser("ephem-check").set_defaults(fn=cmd_ephem)
     sub.add_parser("catalog-refresh").set_defaults(fn=cmd_catalog)

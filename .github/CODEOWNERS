@@ -1,0 +1,7 @@
+# Mandatory human governance review on approval gatekeeper, live transport,
+# autonomous daemon control, flight software, and CI/workflow definitions.
+/groundseg/approval.py @karanganesan
+/groundseg/client.py @karanganesan
+/groundseg/daemon/ @karanganesan
+/groundseg/fsw/ @karanganesan
+/.github/ @karanganesan

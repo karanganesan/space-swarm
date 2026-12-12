@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from groundseg.approval import ApprovalGate
 from groundseg.client import AmbiguousTransportError, ApiError
 from groundseg.fsw import qualify, registry
 from groundseg.twin.vm import VmCompileError
@@ -130,6 +131,10 @@ def test_estimate_qualification_cost():
         qualify.estimate_qualification_cost("flight", True)
 
 
+def _grant_hitl(db, max_usd: float = 50_000.0):
+    return ApprovalGate(db).issue_grant(approver="navasini", scopes=("hitl",), max_usd=max_usd, reason="test hitl")
+
+
 # ------------------------------------------------------------------ qualify_flight
 def test_qualify_flight_fee_guard_rejects_without_calling_client(db, tmp_path):
     tmp_manifest = _copy_manifest(tmp_path)
@@ -177,6 +182,7 @@ def test_qualify_flight_local_lint_rejects_before_client(db, tmp_path):
 
 
 def test_qualify_flight_multi_seed_pass_promotes_and_persists_db(db, tmp_path):
+    _grant_hitl(db)
     tmp_manifest = _copy_manifest(tmp_path)
     client = FakeHitlClient(flight_responses=[
         {"outcome": "success", "achieved_periapsis_m": 401000.0, "booster_recovered": True},
@@ -235,6 +241,7 @@ def test_qualify_flight_multi_seed_pass_promotes_and_persists_db(db, tmp_path):
 
 
 def test_qualify_flight_partial_failure_does_not_promote(db, tmp_path):
+    _grant_hitl(db)
     tmp_manifest = _copy_manifest(tmp_path)
     client = FakeHitlClient(flight_responses=[
         {"outcome": "success"},
@@ -263,6 +270,7 @@ def test_qualify_flight_partial_failure_does_not_promote(db, tmp_path):
 
 
 def test_qualify_flight_never_retries_on_error(db, tmp_path):
+    _grant_hitl(db)
     tmp_manifest = _copy_manifest(tmp_path)
     client = FakeHitlClient(flight_responses=[
         AmbiguousTransportError("reset after send"),
@@ -286,6 +294,7 @@ def test_qualify_flight_never_retries_on_error(db, tmp_path):
 
 
 def test_qualify_records_into_hitl_runs_table_and_handles_missing_table(db, tmp_path):
+    _grant_hitl(db)
     tmp_manifest = _copy_manifest(tmp_path)
 
     client = FakeHitlClient(
@@ -391,6 +400,7 @@ def test_qualify_autonomy_local_lint_rejects_before_client(db, tmp_path):
 
 
 def test_qualify_autonomy_pass_promotes_and_partial_failure_does_not(db, tmp_path):
+    _grant_hitl(db)
     tmp_manifest = _copy_manifest(tmp_path)
 
     # Partial failure (vm_error on second scenario) must NOT promote

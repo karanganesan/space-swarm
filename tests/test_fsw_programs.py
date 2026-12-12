@@ -203,10 +203,22 @@ def test_capsule_lift_down_on_skip_and_lift_up_on_high_g():
 
 def test_heavy_capsule_retro_burns_light_capsule_rides_chutes():
     mem = {"mode": "terminal", "bank": 0.0}
-    heavy = capsule(alt_m=600.0, v_radial_ms=-90.0, v_air_ms=90.0, mass_t=30.0, single_engine_thrust_kn=200.0,
+    # 4 x 200 kN on 30 t gives a_net = 17.1 m/s^2; single engine (200 kN) has TWR < 1!
+    # At 600 m and -90 m/s, 4-engine stopping distance is ~237 m -> coasts until ignition point
+    heavy_high = capsule(alt_m=600.0, v_radial_ms=-90.0, v_air_ms=90.0, mass_t=30.0, single_engine_thrust_kn=200.0,
+                         engine_count=4, stage_fuel_t=3.0)
+    cmd_hi, _ = run("albion-capsule", heavy_high, dict(mem), engines=4)
+    assert cmd_hi["throttle"] == 0.0 and cmd_hi["aoa_cmd_deg"] == 0.0
+    # At 300 m and -90 m/s, ignites on all 4 engines (regression test for old line-69 bug dropping to 1 engine)
+    heavy = capsule(alt_m=300.0, v_radial_ms=-90.0, v_air_ms=90.0, mass_t=30.0, single_engine_thrust_kn=200.0,
                     engine_count=4, stage_fuel_t=3.0)
     cmd, _ = run("albion-capsule", heavy, dict(mem), engines=4)
-    assert cmd["throttle"] >= 0.32 and cmd["aoa_cmd_deg"] == 0.0
+    assert cmd["throttle"] >= 0.32 and cmd["active_engines"] == 4 and cmd["aoa_cmd_deg"] == 0.0
+    # When a single engine CAN safely stop (e.g. Mars g=3.72, low speed), steps down to 1 engine
+    mars_term = capsule(alt_m=60.0, v_radial_ms=-12.0, v_air_ms=12.0, local_g_ms2=3.72, mass_t=25.0,
+                        single_engine_thrust_kn=200.0, engine_count=4, stage_fuel_t=2.0, chute_max_mass_t=0.0)
+    cmd_1, _ = run("albion-capsule", mars_term, {"mode": "terminal", "bank": 0.0, "burning": 1}, engines=4)
+    assert cmd_1["active_engines"] == 1
     cmd, _ = run("albion-capsule", capsule(alt_m=600.0, v_radial_ms=-8.0, v_air_ms=8.0), dict(mem), engines=1)
     assert cmd["throttle"] == 0.0
 
@@ -272,3 +284,181 @@ def test_site_guardian_fits_tick_budget():
         "fuel_lh2_t": 1, "fuel_lox_t": 1, "fuel_lch4_t": 1, "solar_dust_coat": 0.5, "health": 0.2,
         "inv_structural_parts": 1.0, "battery_pct": 0.1, "cme_eta_ticks": 0}, {})
     assert vm.max_ops_seen <= 2400
+
+
+# ----------------------------------------------------------------------------- GNC hardening tests
+def test_ascent_wind_shear_load_relief_and_true_air_fpa():
+    mem = {"mode": "gravity", "s1_cap": 410.0, "t_kick": 0.0, "t_sep": 0.0, "h_t": 400000.0}
+    # 52 m/s synoptic jet-stream shear at high Q
+    cmd, _ = run("albion-ascent", ascent(t=65.0, alt_m=11500.0, v_air_ms=420.0, v_radial_ms=300.0,
+                                         v_rel_tangential_ms=300.0, wind_shear_ms=52.0,
+                                         dyn_pressure_pa=46000.0, max_q_limit_pa=52000.0), mem)
+    true_fpa = math.degrees(math.atan2(300.0, 300.0 - 52.0))
+    assert cmd["pitch_deg"] == pytest.approx(true_fpa, abs=0.05)
+    # Even when closed-loop pitch wants a steep maneuver at high Q, Q*sin(aoa) stays < 0.25*max_q
+    mem_c = {"mode": "closed", "s1_cap": 410.0, "t_kick": 0.0, "t_sep": 0.0, "h_t": 400000.0}
+    cmd_c, _ = run("albion-ascent", ascent(t=90.0, alt_m=22000.0, v_air_ms=650.0, v_radial_ms=400.0,
+                                           v_rel_tangential_ms=520.0, wind_shear_ms=-52.0,
+                                           dyn_pressure_pa=40000.0, max_q_limit_pa=52000.0,
+                                           stage_idx=1, stage_fuel_t=80.0, mass_t=100.0,
+                                           max_thrust_kn=1160.0), mem_c)
+    fpa_c = math.degrees(math.atan2(400.0, 520.0 - (-52.0)))
+    aoa_rad = math.radians(abs(cmd_c["pitch_deg"] - fpa_c))
+    assert 40000.0 * math.sin(aoa_rad) < 0.25 * 52000.0
+
+
+def test_ascent_closed_loop_axial_g_limiting_throttles_and_cuts_engines():
+    mem = {"mode": "gravity", "s1_cap": 410.0, "t_kick": 0.0, "t_sep": 0.0, "h_t": 400000.0}
+    # 8010 kN on 50 t -> 16.3 g at full throttle: must throttle down <= 11.5 g
+    cmd, _ = run("albion-ascent", ascent(t=130.0, alt_m=50000.0, v_air_ms=1500.0, v_radial_ms=500.0,
+                                         v_rel_tangential_ms=1400.0, mass_t=50.0, max_thrust_kn=8010.0,
+                                         single_engine_thrust_kn=890.0, engine_count=9,
+                                         stage_fuel_t=60.0), mem, engines=9)
+    a_g = cmd["throttle"] * 8010.0 / (50.0 * 9.80665)
+    assert a_g <= 11.55 and cmd["throttle"] >= 0.32
+    # 8010 kN on 20 t -> even 0.32 throttle on 9 engines is 13.07 g! Must cut active_engines
+    cmd2, _ = run("albion-ascent", ascent(t=140.0, alt_m=60000.0, v_air_ms=1800.0, v_radial_ms=500.0,
+                                          v_rel_tangential_ms=1700.0, mass_t=20.0, max_thrust_kn=8010.0,
+                                          single_engine_thrust_kn=890.0, engine_count=9,
+                                          stage_fuel_t=60.0), mem, engines=9)
+    eng = cmd2.get("active_engines", 9)
+    assert eng < 9
+    assert (cmd2["throttle"] * eng * 890.0) / (20.0 * 9.80665) <= 11.55
+
+
+def test_ascent_body_aware_moon_venus_and_seco_apoapsis_cap():
+    # Moon ascent (airless): transitions from rise straight to closed once above 500 m
+    moon_t = ascent(body_id="moon", body_radius_m=R_M, body_mu_m3_s2=MU_M, local_g_ms2=1.625,
+                    alt_m=800.0, r_m=R_M + 800.0, v_radial_ms=30.0, v_tangential_ms=5.0,
+                    v_rel_tangential_ms=0.0, v_air_ms=30.0, atm_pressure_pa=0.0, target_alt_m=100000.0,
+                    fairing_attached=False, mass_t=25.0, max_thrust_kn=120.0, stage_fuel_t=12.0)
+    cmd_m, mem_m = run("albion-ascent", moon_t, engines=2)
+    assert mem_m["mode"] == "closed" and cmd_m["throttle"] > 0.0
+    # Venus fairing must NOT jettison at 150 km (atm_top=180 km), DOES jettison at 190 km with p_atm < 1 Pa
+    venus_low = ascent(body_id="venus", body_radius_m=6051800.0, alt_m=150000.0, atm_pressure_pa=25.0,
+                       target_alt_m=300000.0, fairing_attached=True, stage_idx=1, stage_fuel_t=50.0)
+    venus_hi = ascent(body_id="venus", body_radius_m=6051800.0, alt_m=190000.0, atm_pressure_pa=0.0,
+                      target_alt_m=300000.0, fairing_attached=True, stage_idx=1, stage_fuel_t=50.0)
+    c_lo, _ = run("albion-ascent", venus_low, {"mode": "closed", "h_t": 300000.0})
+    c_hi, _ = run("albion-ascent", venus_hi, {"mode": "closed", "h_t": 300000.0})
+    assert "fairing_jettison" not in c_lo and c_hi["fairing_jettison"] is True
+
+
+def test_booster_cosine_suicide_burn_and_live_q_g_guards():
+    # Shallow approach (vr=-150, vh=200 -> sin(pitch)=0.6): cosine-corrected a_net ignites earlier
+    mem = {"mode": "descend"}
+    cmd, mem = run("albion-booster", booster(alt_m=1400.0, v_radial_ms=-150.0, v_rel_tangential_ms=200.0,
+                                             v_surface_ms=250.0, mass_t=40.0), mem)
+    assert mem["mode"] == "land" and cmd["throttle"] >= 0.32
+    # High g_load in entry burn must throttle down / reduce engines below 12.5 g
+    mem_e = {"mode": "entry", "last_g_thr": 3.0}
+    cmd_e, _ = run("albion-booster", booster(alt_m=35000.0, v_radial_ms=-600.0, v_rel_tangential_ms=900.0,
+                                             v_surface_ms=1080.0, g_load=13.5, mass_t=45.0,
+                                             dyn_pressure_pa=58000.0), mem_e)
+    assert cmd_e["throttle"] < 1.0
+    # Live Q guard during descend fires retro-burn above 54 kPa
+    mem_d = {"mode": "descend"}
+    cmd_d, _ = run("albion-booster", booster(alt_m=18000.0, v_radial_ms=-400.0, v_rel_tangential_ms=300.0,
+                                             v_surface_ms=500.0, dyn_pressure_pa=60000.0, mass_t=45.0), mem_d)
+    assert cmd_d["throttle"] >= 0.32
+
+
+def test_capsule_heat_flux_and_ablator_lofting_protection():
+    # High convective/radiative heat flux triggers lift-up lofting (bank ~ 0, higher AoA)
+    cmd, mem = run("albion-capsule", capsule(alt_m=55000.0, v_radial_ms=-250.0, v_air_ms=7200.0,
+                                             heat_flux_wm2=1.4e6, ablator_remaining_t=0.8), engines=1)
+    assert cmd["bank_deg"] == pytest.approx(0.0) and cmd["aoa_cmd_deg"] >= 25.0
+    # Depleted ablator with heating above ablation threshold commands max lift-up & AoA=30
+    cmd2, _ = run("albion-capsule", capsule(alt_m=50000.0, v_radial_ms=-120.0, v_air_ms=5500.0,
+                                            heat_flux_wm2=250000.0, ablator_remaining_t=0.10), mem, engines=1)
+    assert cmd2["bank_deg"] == pytest.approx(0.0) and cmd2["aoa_cmd_deg"] == 30.0
+
+
+def test_lander_mars2020_trn_boulder_hazard_and_g_limit():
+    # Gentle slope (8 deg) but high boulder hazard (0.35 > 0.20) below 800 m -> must divert!
+    cmd, _ = run("albion-lander", lander(alt_m=400.0, terrain_slope_deg=8.0, boulder_hazard=0.35,
+                                         v_rel_tangential_ms=0.0), {"mode": "vertical"}, engines=2)
+    assert 0.0 < cmd["divert_cmd_ms"] <= 12.0
+    # High-TWR lander axial G-limit cap <= 11.5 g
+    cmd_g, _ = run("albion-lander", lander(alt_m=10000.0, v_radial_ms=-100.0, v_rel_tangential_ms=1000.0,
+                                           mass_t=10.0, single_engine_thrust_kn=900.0, engine_count=2),
+                   {"mode": "brake"}, engines=2)
+    eng = cmd_g.get("active_engines", 2)
+    assert (cmd_g["throttle"] * eng * 900.0) / (10.0 * 9.80665) <= 11.55
+
+
+def test_docking_wide_offset_velocity_saturation_and_low_fuel():
+    # Wide offset (x=200, y=-300): cruise velocity capped so thrust doesn't slam wildly once moving at V_TRANSIT
+    cmd, mem = run("albion-docking", dock(rel_x_m=200.0, rel_y_m=-300.0, rel_vx_ms=-2.4, rel_vy_ms=2.4))
+    assert mem["mode"] == "hold"
+    assert abs(cmd["thrust_x"]) < 0.1 and abs(cmd["thrust_y"]) < 0.1
+    # Low RCS fuel caps transit speed conservatively to 1.2 m/s
+    cmd_lo, _ = run("albion-docking", dock(rel_x_m=150.0, rel_y_m=-200.0, rel_vx_ms=-1.5, rel_vy_ms=1.5,
+                                           rcs_fuel_t=0.02))
+    assert cmd_lo["thrust_x"] > 0.0 and cmd_lo["thrust_y"] < 0.0
+
+
+def test_site_guardian_predictive_eclipse_and_cme_safe_mode():
+    # Sunlit with eclipse in 2 ticks and 60% battery -> throttles duty proactively to top off battery
+    cmd_pre, _ = run("albion-site-guardian", {"solar_flux": 1.0, "ticks_to_lighting_change": 2,
+                                              "battery_pct": 0.60, "bus_temp_k": 290.0})
+    assert cmd_pre["duty_cycle"] <= 0.40
+    # Pre-CME 3 ticks out -> proactive EDAC scrub and load reduction
+    cmd_cme3, _ = run("albion-site-guardian", {"cme_eta_ticks": 3, "battery_pct": 0.70, "bus_temp_k": 290.0})
+    assert cmd_cme3["edac_scrub"] is True and cmd_cme3["duty_cycle"] <= 0.65
+    # Active CME (eta=0) -> deep safe mode <= 0.25 duty
+    cmd_cme0, _ = run("albion-site-guardian", {"cme_eta_ticks": 0, "battery_pct": 0.90, "bus_temp_k": 290.0})
+    assert cmd_cme0["edac_scrub"] is True and cmd_cme0["duty_cycle"] <= 0.25
+    # Coolant loop A pressure failure fails over to loop B
+    cmd_loop, _ = run("albion-site-guardian", {"bus_temp_k": 280.0, "loop_a_kpa": 50.0, "loop_b_kpa": 250.0})
+    assert cmd_loop["coolant_loop"] == 2
+
+
+def test_all_six_programs_pass_empty_telemetry_and_budgets():
+    from groundseg.fsw.registry import check_all_contracts
+    assert check_all_contracts() == {}
+    for p in registry.load_manifest():
+        vm = VmProgram(p.source, p.entry)
+        cmd = vm({}, {})
+        assert check_command(p.phase or "site", cmd, 9) == []
+        limit = 2400 if p.kind == "site" else 4000
+        assert vm.max_ops_seen <= limit, (p.name, vm.max_ops_seen)
+
+
+def test_docking_crew_dragon_vx_gate_close_abort_align_gate_and_deadband():
+    # 1. All-green |vx| < 0.35 gate: high lateral velocity at -30 m hold must NOT enter approach
+    cmd_vx, mem_vx = run("albion-docking", dock(rel_x_m=0.0, rel_y_m=-30.0, rel_vx_ms=0.6),
+                         {"mode": "hold", "side": 1.0, "aligned": 0})
+    assert mem_vx["mode"] == "hold" and cmd_vx["thrust_x"] < 0.0
+
+    # 2. Close-range back-off abort at ANY range (including |y| <= 3.5 m) when cone > 16 deg
+    cmd_ab, mem_ab = run("albion-docking", dock(rel_x_m=1.5, rel_y_m=-2.0, rel_vx_ms=0.1, rel_vy_ms=0.2),
+                         {"mode": "approach", "side": 1.0, "aligned": 1})
+    assert mem_ab["mode"] == "retreat" and mem_ab["aligned"] == 0 and cmd_ab["thrust_y"] < 0.0
+
+    # 3. Staged Keep-Out Sphere -8 m alignment gate: holds at -8 m until |x| < 0.8 and |vx| < 0.15
+    cmd_ag, mem_ag = run("albion-docking", dock(rel_x_m=1.4, rel_y_m=-8.0, rel_vx_ms=0.25, rel_vy_ms=0.2),
+                         {"mode": "approach", "side": 1.0, "aligned": 0})
+    assert mem_ag["aligned"] == 0 and cmd_ag["thrust_x"] < 0.0 and cmd_ag["thrust_y"] < 0.0
+    # Once aligned inside gate, sets aligned=1 and proceeds at soft-capture creep
+    cmd_ok, mem_ok = run("albion-docking", dock(rel_x_m=0.2, rel_y_m=-8.0, rel_vx_ms=0.05, rel_vy_ms=0.1),
+                         {"mode": "approach", "side": 1.0, "aligned": 0})
+    assert mem_ok["aligned"] == 1 and cmd_ok["thrust_y"] > 0.0
+
+    # 4. RCS micro-burst / coast deadband suppresses micro-chatter when right on cruise speed
+    cmd_db, _ = run("albion-docking", dock(rel_x_m=200.0, rel_y_m=-300.0, rel_vx_ms=-2.4, rel_vy_ms=2.4,
+                                           mean_motion_rad_s=0.0001),
+                    {"mode": "hold", "side": 1.0, "aligned": 0})
+    assert cmd_db["thrust_x"] == 0.0 and cmd_db["thrust_y"] == 0.0
+
+
+def test_booster_heavy_entry_uses_more_engines_but_respects_g_cap():
+    # Fully fuelled 440 t booster: entry burn sized for ~25 m/s^2 -> more than 3 engines
+    cmd, mem = run("albion-booster", booster(alt_m=55000.0, v_radial_ms=-400.0, v_surface_ms=1600.0, mass_t=440.0,
+                                             stage_fuel_t=400.0), {"mode": "coast"})
+    assert mem["mode"] == "entry" and cmd["active_engines"] > 3
+    # Light booster with q near the limit: hysteresis qguard fires, thrust stays <= 7 g
+    cmd, mem = run("albion-booster", booster(alt_m=15000.0, v_radial_ms=-500.0, v_surface_ms=520.0, mass_t=40.0,
+                                             stage_fuel_t=8.0, dyn_pressure_pa=60000.0), {"mode": "descend"})
+    assert cmd["throttle"] == 1.0 and mem["qguard"] == 1
+    assert cmd["active_engines"] * 750.0 / 40.0 <= 7.0 * 9.80665 + 1e-6

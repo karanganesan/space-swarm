@@ -172,7 +172,9 @@ def test_client_thread_safe_pool_and_retries(http_server, tmp_path, monkeypatch)
         assert len(results) == 16 and all(results)
 
 
-def test_client_non_retryable_post_raises_ambiguous_and_metered_guards(http_server, tmp_path):
+def test_client_non_retryable_post_raises_ambiguous_and_metered_guards(http_server, tmp_path, db):
+    from groundseg.approval import ApprovalGate
+    grant = ApprovalGate(db).issue_grant(approver="navasini", scopes=("spend",), max_usd=100_000.0, reason="test")
     port = http_server.server_address[1]
     with _make_client(port, tmp_path) as client:
         # Metered guards preserved
@@ -186,12 +188,12 @@ def test_client_non_retryable_post_raises_ambiguous_and_metered_guards(http_serv
         # Non-retryable POST without idempotency_key raises AmbiguousTransportError without retrying
         http_server.drop_next_post = True
         with pytest.raises(AmbiguousTransportError):
-            client.post_actions([A.spot_trade("earth", "lox", 1.0)], idempotency_key=None)
+            client.post_actions([A.spot_trade("earth", "lox", 1.0)], idempotency_key=None, approval=grant)
         assert http_server.post_count == 1
 
         # Idempotent POST retries safely on dropped connection
         http_server.drop_next_post = True
-        resp = client.post_actions([A.spot_trade("earth", "lox", 1.0)], idempotency_key="k-1")
+        resp = client.post_actions([A.spot_trade("earth", "lox", 1.0)], idempotency_key="k-1", approval=grant)
         assert resp["ok"] is True
         assert http_server.post_count == 3
 

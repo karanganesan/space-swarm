@@ -7,6 +7,7 @@ import math
 
 import pytest
 
+from groundseg.approval import ApprovalGate
 from groundseg.daemon.control import (
     AMM_K_CHEMICAL,
     AMM_K_OTHER,
@@ -404,7 +405,17 @@ def test_first_orbit_amm_and_spaceport_pricing(db, catalog):
 
 
 # --------------------------------------------------------------------------- 5. FaultResponder
+def _grant_all(db):
+    return ApprovalGate(db).issue_grant(
+        approver="navasini",
+        scopes=("all",),
+        max_usd=10_000_000.0,
+        reason="test live fleet mission",
+    )
+
+
 def test_fault_responder_prioritizes_and_emits_corrective_batches(db, snapshot):
+    _grant_all(db)
     snap = seed_world(db, snapshot, epoch=1, tick=20)
     snap["blueprints"]["bp_miner"] = {
         "id": "bp_miner",
@@ -483,6 +494,7 @@ def test_fault_responder_prioritizes_and_emits_corrective_batches(db, snapshot):
 
 # --------------------------------------------------------------------------- 6. OrbitalTransferMission
 def test_orbital_transfer_mission_lambert_and_pass_gating(db, snapshot, catalog):
+    _grant_all(db)
     snap = seed_world(db, snapshot, epoch=1, tick=10)
     snap["assemblies"]["asm_tug_1"] = {
         "assembly_id": "asm_tug_1",
@@ -572,6 +584,7 @@ def test_orbital_transfer_mission_lambert_and_pass_gating(db, snapshot, catalog)
 
 
 def test_orbital_transfer_land_anywhere(db, snapshot, catalog):
+    _grant_all(db)
     snap = seed_world(db, snapshot, epoch=1, tick=5)
     snap["assemblies"]["asm_lander_1"] = {
         "assembly_id": "asm_lander_1",
@@ -633,6 +646,7 @@ def test_orbital_transfer_land_anywhere(db, snapshot, catalog):
 
 # --------------------------------------------------------------------------- 7. VehicleBuildMission
 def test_vehicle_build_mission_full_lifecycle(db, snapshot, catalog):
+    _grant_all(db)
     seed_world(db, snapshot, epoch=1, tick=1)
     client = FakeClient()
     cfg = VehicleBuildConfig(
@@ -688,6 +702,7 @@ def test_vehicle_build_mission_full_lifecycle(db, snapshot, catalog):
 
 
 def test_vehicle_build_packed_kit_skips_software_and_existing_blueprint(db, snapshot, catalog):
+    _grant_all(db)
     seed_world(db, snapshot, epoch=1, tick=1)
     client = FakeClient()
     cfg = VehicleBuildConfig(
@@ -827,6 +842,7 @@ def test_prospecting_mission_and_rank_geoscan_sites(db, snapshot, catalog):
 
 # --------------------------------------------------------------------------- 9. DockingAndDepotMission
 def test_docking_and_depot_missions(db, snapshot, catalog):
+    _grant_all(db)
     snap = seed_world(db, snapshot, epoch=1, tick=10)
     snap["assemblies"]["asm_station"] = {
         "assembly_id": "asm_station",
@@ -1015,6 +1031,7 @@ class _BulkTradeStub(BaseMission):
 
 
 def test_fleet_scheduler_enforces_surface_launch_and_action_caps(db, snapshot):
+    _grant_all(db)
     seed_world(db, snapshot, epoch=1, tick=10)
     client = FakeClient()
     dx = Dispatcher(db, client, live=True)

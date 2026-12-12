@@ -137,10 +137,17 @@ class _ConnectionPool:
 
 
 class SpaceRaceClient:
-    def __init__(self, cfg: Config, timeout_s: float = 20.0, user_agent: str = "albion-groundseg/0.1"):
+    def __init__(
+        self,
+        cfg: Config,
+        timeout_s: float = 20.0,
+        user_agent: str = "albion-groundseg/0.1",
+        require_human_approval: bool = True,
+    ):
         self.cfg = cfg
         self.timeout_s = timeout_s
         self.user_agent = user_agent
+        self.require_human_approval = bool(require_human_approval)
         self._opener = urllib.request.build_opener()  # fallback when HTTP_PROXY / HTTPS_PROXY is set
         self._pool = _ConnectionPool(timeout_s=timeout_s)
 
@@ -315,13 +322,30 @@ class SpaceRaceClient:
         return self._request("POST", "/v1/company/ws-ticket", body={}, retry_safe=True).body
 
     # ------------------------------------------------------------------ actions
-    def post_actions(self, actions: list[dict], idempotency_key: str | None) -> dict:
+    def post_actions(self, actions: list[dict], idempotency_key: str | None, *,
+                     approval: Any = None, estimated_usd: float = 0.0) -> dict:
         """Enqueue 1..64 actions. 200 means *queued*; confirm via action_receipt packets.
 
         Only retried when an idempotency_key is supplied (server dedups by key).
+        Any batch containing a launch or money-spending action requires a verified
+        human ApprovalGrant from Navasini or Karan when `require_human_approval=True`.
         """
         if not 1 <= len(actions) <= 64:
             raise ValueError("1..64 actions per batch")
+        if self.require_human_approval:
+            from .approval import HumanApprovalRequired, classify_batch, verify_grant
+            req_scopes, est_usd = classify_batch(actions, extra_estimated_usd=estimated_usd)
+            if req_scopes:
+                if approval is None:
+                    raise HumanApprovalRequired(
+                        f"Human approval from Navasini or Karan is required before executing "
+                        f"{list(req_scopes)} actions (est. ${est_usd:,.2f}). "
+                        f"Run 'gs approve --by navasini|karan --scope {','.join(req_scopes)}'.",
+                        scopes=req_scopes,
+                        estimated_usd=est_usd,
+                    )
+                verify_grant(approval, required_scopes=req_scopes, estimated_usd=est_usd,
+                             idempotency_key=idempotency_key)
         body: dict[str, Any] = {"actions": actions}
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
@@ -329,20 +353,48 @@ class SpaceRaceClient:
                              retry_safe=bool(idempotency_key)).body
 
     # ------------------------------------------------------------------ metered
-    def telemetry_snapshot(self, *, compact: bool = True, i_accept_dsn_metering: bool = False) -> dict:
+    def telemetry_snapshot(self, *, compact: bool = True, i_accept_dsn_metering: bool = False,
+                           approval: Any = None, require_approval: bool | None = None) -> dict:
         """Cold-recovery resync only (2 compact / 16 ticks, 1 full / 32 ticks free; then $150-$25,000)."""
         if not i_accept_dsn_metering:
             raise PermissionError("telemetry snapshots are DSN-metered; pass i_accept_dsn_metering=True")
+        need_gate = (not compact) if require_approval is None else bool(require_approval)
+        if self.require_human_approval and need_gate:
+            from .approval import HumanApprovalRequired, verify_grant
+            if approval is None:
+                raise HumanApprovalRequired(
+                    "Human approval from Navasini or Karan is required for paid/full cold-recovery resyncs.",
+                    scopes=("resync",),
+                )
+            verify_grant(approval, required_scopes=("resync",))
         return self.get("/v1/company/telemetry", compact=None if compact else 0)
 
-    def test_stand_flight(self, request: dict, *, i_accept_fee_usd: float = 0.0) -> dict:
-        """$2,000/run HITL flight stand. Never retried (double-charge risk)."""
+    def test_stand_flight(self, request: dict, *, i_accept_fee_usd: float = 0.0, approval: Any = None) -> dict:
+        """$2,000/run HITL flight stand. Never retried (double-charge risk). Requires Navasini/Karan approval."""
         if i_accept_fee_usd < 2000.0:
             raise PermissionError("flight stand costs $2,000/run; pass i_accept_fee_usd=2000")
+        if self.require_human_approval:
+            from .approval import HumanApprovalRequired, verify_grant
+            if approval is None:
+                raise HumanApprovalRequired(
+                    "Human approval from Navasini or Karan is required for the $2,000/run HITL flight stand.",
+                    scopes=("hitl",),
+                    estimated_usd=2000.0,
+                )
+            verify_grant(approval, required_scopes=("hitl",), estimated_usd=2000.0)
         return self._request("POST", "/v1/company/test-stand/flight", body=request, retry_safe=False).body
 
-    def test_stand_autonomy(self, request: dict, *, i_accept_fee_usd: float = 0.0) -> dict:
-        """$750/run HITL autonomy stand. Never retried."""
+    def test_stand_autonomy(self, request: dict, *, i_accept_fee_usd: float = 0.0, approval: Any = None) -> dict:
+        """$750/run HITL autonomy stand. Never retried. Requires Navasini/Karan approval."""
         if i_accept_fee_usd < 750.0:
             raise PermissionError("autonomy stand costs $750/run; pass i_accept_fee_usd=750")
+        if self.require_human_approval:
+            from .approval import HumanApprovalRequired, verify_grant
+            if approval is None:
+                raise HumanApprovalRequired(
+                    "Human approval from Navasini or Karan is required for the $750/run HITL autonomy stand.",
+                    scopes=("hitl",),
+                    estimated_usd=750.0,
+                )
+            verify_grant(approval, required_scopes=("hitl",), estimated_usd=750.0)
         return self._request("POST", "/v1/company/test-stand/autonomy", body=request, retry_safe=False).body

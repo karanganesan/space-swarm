@@ -251,6 +251,9 @@ class BaseMission:
                     if status == "rate_limited":
                         self.save()
                         return "rate_limited (resend deferred)"
+                    if status == "awaiting_approval":
+                        self.save()
+                        return "awaiting_approval (resend paused)"
                     pend["resent"] = True
                     pend["resent_tick"] = w.tick
                     self.save()
@@ -286,7 +289,12 @@ class BaseMission:
                 self.save()
             return payload
 
-        intent, batch = payload
+        if len(payload) == 3:
+            intent, batch, est_usd = payload
+            est_usd = float(est_usd or 0.0)
+        else:
+            intent, batch = payload
+            est_usd = float(st.get("est_cost_usd") or 0.0)
         surf_n = count_surface_launches(batch, w, self.catalog or None)
         key, status = self.dx.submit(
             f"{self.name}:{st['step']}",
@@ -295,9 +303,21 @@ class BaseMission:
             intent,
             st["attempt"],
             surface_launches=surf_n,
+            estimated_usd=est_usd,
         )
         if status == "rate_limited":
             return f"{intent}: rate_limited (deferred to next tick)"
+        if status == "awaiting_approval":
+            if st.get("last_wait") != f"awaiting_approval:{key}":
+                log.warning(
+                    "mission %s [%s] paused awaiting Navasini/Karan approval (key=%s)",
+                    self.name,
+                    st["step"],
+                    key,
+                )
+                st["last_wait"] = f"awaiting_approval:{key}"
+                self.save()
+            return f"{intent}: awaiting_approval"
         if status in ("queued", "deduplicated", "dry_run", "ambiguous", "transport_error"):
             st["pending"] = {
                 "key": key,

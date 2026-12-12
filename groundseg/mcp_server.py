@@ -9,10 +9,12 @@ import json
 import re
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, TextIO
 from urllib.parse import quote
 
+from .approval import authorized_approvers
 from .astro.azimuth import EARTH_SHELLS, solve_azimuth
 from .astro.transfer import TransferPlanner
 from .config import ROOT, load_config
@@ -325,6 +327,44 @@ class McpServer:
             },
             handler=self._tool_sql_readonly,
         )
+        self._add_tool(
+            name="winning_playbook",
+            description=(
+                "Read-only $0-DSN winning NEV playbook & 4-curve elastic market allocator: "
+                "scores orbital compute, beamed energy, zero-G manufacturing, rare metals, "
+                "tollbooths, and RFPs from local SQLite."
+            ),
+            schema={
+                "type": "object",
+                "properties": {
+                    "available_cash": {"type": "number", "minimum": 0},
+                    "credit_headroom": {"type": "number", "minimum": 0},
+                    "earth_orbit_achieved": {"type": "boolean"},
+                    "recovered_boosters": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_winning_playbook,
+        )
+        self._add_tool(
+            name="pending_approvals",
+            description=(
+                "Read-only view of pending Navasini/Karan human approval requests and active grants. "
+                "Agents can inspect pending requests here but can NEVER issue or mutate approvals."
+            ),
+            schema={
+                "type": "object",
+                "properties": {
+                    "include_history": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Include resolved approval requests and expired/revoked grants.",
+                    }
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_pending_approvals,
+        )
 
     def _add_tool(
         self,
@@ -514,6 +554,93 @@ class McpServer:
 
     def _tool_sql_readonly(self, args: dict[str, Any]) -> Any:
         return run_readonly_sql(self.db, str(args["sql"]), limit=int(args.get("limit", 200)))
+
+    def _tool_winning_playbook(self, args: dict[str, Any]) -> Any:
+        from .strategy.playbook import recommend_next_plays
+        return recommend_next_plays(
+            self.db,
+            self.catalog,
+            available_cash=args.get("available_cash"),
+            credit_headroom=args.get("credit_headroom"),
+            earth_orbit_achieved=args.get("earth_orbit_achieved"),
+            recovered_boosters=args.get("recovered_boosters"),
+        )
+
+    def _tool_pending_approvals(self, args: dict[str, Any]) -> Any:
+        include_history = bool(args.get("include_history", False))
+        tables = {
+            r[0]
+            for r in self.db.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('approval_requests','approval_grants')"
+            ).fetchall()
+        }
+        requests_out: list[dict[str, Any]] = []
+        if "approval_requests" in tables:
+            if include_history:
+                rows = self.db.conn.execute(
+                    "SELECT id, idempotency_key, scopes, intent, summary, estimated_usd, status,"
+                    " created_at, resolved_at, resolved_by, grant_id"
+                    " FROM approval_requests ORDER BY created_at DESC LIMIT 100"
+                ).fetchall()
+            else:
+                rows = self.db.conn.execute(
+                    "SELECT id, idempotency_key, scopes, intent, summary, estimated_usd, status,"
+                    " created_at, resolved_at, resolved_by, grant_id"
+                    " FROM approval_requests WHERE status='pending' ORDER BY created_at DESC"
+                ).fetchall()
+            for r in rows:
+                d = dict(r)
+                d["scopes"] = json.loads(d["scopes"]) if d.get("scopes") else []
+                d["approve_command"] = f"gs approve {d['id']} --by navasini|karan"
+                requests_out.append(d)
+
+        grants_out: list[dict[str, Any]] = []
+        if "approval_grants" in tables:
+            now = time.time()
+            if include_history:
+                rows = self.db.conn.execute(
+                    "SELECT id, approver, scopes, max_usd, spent_usd, request_id, idempotency_key,"
+                    " reason, signature, created_at, expires_at, revoked_at"
+                    " FROM approval_grants ORDER BY created_at DESC LIMIT 100"
+                ).fetchall()
+            else:
+                rows = self.db.conn.execute(
+                    "SELECT id, approver, scopes, max_usd, spent_usd, request_id, idempotency_key,"
+                    " reason, signature, created_at, expires_at, revoked_at"
+                    " FROM approval_grants WHERE revoked_at IS NULL AND expires_at >= ?"
+                    " ORDER BY created_at DESC",
+                    (now,),
+                ).fetchall()
+            for r in rows:
+                max_usd = float(r["max_usd"])
+                spent_usd = float(r["spent_usd"])
+                active = r["revoked_at"] is None and now <= float(r["expires_at"])
+                grants_out.append({
+                    "grant_id": r["id"],
+                    "approver": r["approver"],
+                    "scopes": json.loads(r["scopes"]) if r["scopes"] else [],
+                    "max_usd": max_usd,
+                    "spent_usd": spent_usd,
+                    "remaining_usd": max(0.0, max_usd - spent_usd),
+                    "request_id": r["request_id"],
+                    "idempotency_key": r["idempotency_key"],
+                    "reason": r["reason"] or "",
+                    "signed": bool(r["signature"]),
+                    "created_at": float(r["created_at"]),
+                    "expires_at": float(r["expires_at"]),
+                    "revoked_at": float(r["revoked_at"]) if r["revoked_at"] is not None else None,
+                    "active": active,
+                })
+
+        return {
+            "authorized_approvers": sorted(n for n in authorized_approvers() if n != "karen"),
+            "can_agent_approve": False,
+            "pending_count": sum(1 for r in requests_out if r.get("status") == "pending"),
+            "pending_requests": requests_out,
+            "active_grant_count": sum(1 for g in grants_out if g.get("active")),
+            "active_grants": grants_out,
+            "how_to_approve": "Navasini or Karan must run 'gs approve <request_id> --by navasini|karan' in an interactive terminal.",
+        }
 
     # ------------------------------------------------------------------ JSON-RPC 2.0 dispatcher
     def _ok(self, req_id: Any, result: Any) -> dict[str, Any]:

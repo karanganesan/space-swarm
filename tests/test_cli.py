@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from groundseg import cli
+from groundseg.approval import ApprovalGate
 from groundseg.db import GroundDB
 
 
@@ -108,6 +109,16 @@ def test_local_cli_commands_work_without_token(tmp_path, monkeypatch, capsys, sn
     az = json.loads(capsys.readouterr().out)
     assert az["spaceport"] == "earth_jiuquan" and az["exact"] is True
 
+    assert cli.main(["playbook", "--json"]) == 0
+    pb = json.loads(capsys.readouterr().out)
+    assert pb["home_spaceport_id"] == "earth_jiuquan"
+    assert len(pb["ranked_plays"]) >= 4 and pb["top_play"] is not None
+
+    assert cli.main(["playbook"]) == 0
+    pb_text = capsys.readouterr().out
+    assert "ALBION WINNING NEV PLAYBOOK" in pb_text
+    assert "Navasini or Karan" in pb_text
+
 
 def test_resync_scrubs_company_team_hash(tmp_path, monkeypatch, capsys):
     db_path = tmp_path / "resync.sqlite3"
@@ -123,6 +134,7 @@ def test_resync_scrubs_company_team_hash(tmp_path, monkeypatch, capsys):
                 "assemblies": {},
             }
 
+    ApprovalGate(db).issue_grant(approver="navasini", scopes=("resync",), max_usd=0.0, reason="test resync")
     monkeypatch.setattr(cli, "_deps", lambda need_client=True: (None, db, FakeClient()))
     assert cli.main(["resync", "--yes"]) == 0
     saved = db.latest_state_snapshot()

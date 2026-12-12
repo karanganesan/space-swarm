@@ -1,6 +1,7 @@
 """First-orbit mission state machine: dry-run safety and a full simulated live walk-through."""
 import pytest
 
+from groundseg.approval import ApprovalGate
 from groundseg.daemon.control import Dispatcher, FirstOrbitConfig, FirstOrbitMission, load_catalog
 from groundseg.daemon.world import build_world
 
@@ -53,6 +54,12 @@ def test_refuses_unqualified_ascent_software(db, snapshot):
 
 def test_full_live_walkthrough_with_receipts(db, snapshot):
     seed(db, snapshot)
+    ApprovalGate(db).issue_grant(
+        approver="navasini",
+        scopes=("launch", "spend"),
+        max_usd=1_000_000.0,
+        reason="test live walkthrough",
+    )
     client = FakeClient()
     m = FirstOrbitMission(FirstOrbitConfig(allow_unqualified=True), db, Dispatcher(db, client, live=True),
                           load_catalog())

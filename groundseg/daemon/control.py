@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import actions as A
+from ..approval import ApprovalGate, ApprovalGrant, HumanApprovalRequired, classify_batch, verify_grant
 from ..astro.azimuth import solve_azimuth
 from ..client import AmbiguousTransportError, ApiError, SpaceRaceClient
 from ..config import ROOT
@@ -144,6 +146,29 @@ def validate_batch_compat(batch: list[dict]) -> list[str]:
         return errs
 
 
+def _call_post_actions(
+    client: Any,
+    batch: list[dict],
+    key: str,
+    *,
+    approval: ApprovalGrant | None = None,
+    estimated_usd: float = 0.0,
+) -> dict:
+    """Invoke `client.post_actions` passing approval kwargs when supported (tolerating simple test mocks)."""
+    try:
+        sig = inspect.signature(client.post_actions)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs: dict[str, Any] = {}
+        if has_var_kw or "approval" in params:
+            kwargs["approval"] = approval
+        if has_var_kw or "estimated_usd" in params:
+            kwargs["estimated_usd"] = estimated_usd
+        return client.post_actions(batch, key, **kwargs)
+    except (TypeError, ValueError):
+        return client.post_actions(batch, key)
+
+
 # --------------------------------------------------------------------------- dispatcher
 class Dispatcher:
     def __init__(
@@ -154,10 +179,14 @@ class Dispatcher:
         *,
         max_actions_per_tick: int = MAX_ACTIONS_PER_TICK,
         max_surface_launches_per_tick: int = MAX_SURFACE_LAUNCHES_PER_TICK,
+        approval_gate: ApprovalGate | None = None,
+        require_human_approval: bool = True,
     ):
         self.db, self.client, self.live = db, client, live
         self.max_actions_per_tick = max_actions_per_tick
         self.max_surface_launches_per_tick = max_surface_launches_per_tick
+        self.require_human_approval = bool(require_human_approval)
+        self.approval_gate: ApprovalGate = approval_gate if approval_gate is not None else ApprovalGate(db)
         self._tick_usage: dict[int, dict[str, int]] = {}
 
     def _usage(self, tick: int | None) -> dict[str, int]:
@@ -206,6 +235,8 @@ class Dispatcher:
         attempt: int = 0,
         *,
         surface_launches: int | None = None,
+        estimated_usd: float = 0.0,
+        approval: ApprovalGrant | None = None,
     ) -> tuple[str, str]:
         errs = validate_batch_compat(batch)
         if errs:
@@ -231,16 +262,77 @@ class Dispatcher:
                     u["surface_launches"] += need_l
             return key, "dry_run"
 
+        req_scopes, est_usd = classify_batch(batch, extra_estimated_usd=estimated_usd)
+        grant: ApprovalGrant | None = None
+        if self.require_human_approval and req_scopes:
+            if approval is not None:
+                verify_grant(
+                    approval,
+                    required_scopes=req_scopes,
+                    estimated_usd=est_usd,
+                    idempotency_key=key,
+                    secret=self.approval_gate._secret(),
+                )
+                grant = approval
+            else:
+                grant = self.approval_gate.find_valid_grant(
+                    req_scopes,
+                    estimated_usd=est_usd,
+                    idempotency_key=key,
+                )
+            if grant is None:
+                req_id = self.approval_gate.record_request(
+                    scopes=req_scopes,
+                    intent=intent,
+                    summary=f"{intent} (scopes={','.join(req_scopes)}, est=${est_usd:,.2f})",
+                    estimated_usd=est_usd,
+                    actions=_brief(batch),
+                    idempotency_key=key,
+                )
+                cmd = f"gs approve {req_id} --by navasini|karan"
+                self.db.outbox_put(
+                    key,
+                    tick,
+                    intent,
+                    batch,
+                    "awaiting_approval",
+                    None,
+                    {
+                        "request_id": req_id,
+                        "scopes": list(req_scopes),
+                        "estimated_usd": round(est_usd, 2),
+                        "approve_command": cmd,
+                    },
+                )
+                log.warning(
+                    "APPROVAL REQUIRED [Navasini/Karan] req=%s scopes=%s est=$%.2f intent=%s -> run: %s",
+                    req_id,
+                    ",".join(req_scopes),
+                    est_usd,
+                    intent,
+                    cmd,
+                )
+                return key, "awaiting_approval"
+
         assert self.client is not None
         try:
-            resp = self.client.post_actions(batch, key)
+            resp = _call_post_actions(
+                self.client,
+                batch,
+                key,
+                approval=grant,
+                estimated_usd=est_usd,
+            )
             status = "deduplicated" if resp.get("deduplicated") else "queued"
             self.db.outbox_put(key, tick, intent, batch, status, 200, resp)
             log.info("POST %s key=%s -> %s %s", intent, key, status, resp)
-            if tick is not None and status != "deduplicated":
-                u = self._usage(tick)
-                u["actions"] += len(batch)
-                u["surface_launches"] += need_l
+            if status != "deduplicated":
+                if grant is not None and est_usd > 0.0:
+                    self.approval_gate.consume(grant, est_usd)
+                if tick is not None:
+                    u = self._usage(tick)
+                    u["actions"] += len(batch)
+                    u["surface_launches"] += need_l
         except ApiError as e:
             self.db.outbox_put(key, tick, intent, batch, "rejected", e.status, e.body)
             log.error("POST %s rejected: %s", intent, e)
@@ -898,11 +990,19 @@ class FirstOrbitMission:
             ref_tick = max(int(pend["tick"] or 0), int(pend.get("deferred_execute_tick") or 0))
             if w.tick is not None and pend["tick"] is not None and w.tick - ref_tick > RECEIPT_TIMEOUT_TICKS:
                 if not pend.get("resent"):
+                    est_usd = float(st.get("est_cost_usd") or 0.0) if st["step"] == "buy_propellant" else 0.0
                     key, status = self.dx.submit(
-                        self.name + ":" + st["step"], batch, w.tick, pend["intent"], st["attempt"]
+                        self.name + ":" + st["step"],
+                        batch,
+                        w.tick,
+                        pend["intent"],
+                        st["attempt"],
+                        estimated_usd=est_usd,
                     )
                     if status == "rate_limited":
                         return "rate_limited (resend deferred)"
+                    if status == "awaiting_approval":
+                        return "awaiting_approval (resend paused)"
                     pend["resent"] = True
                     self.save()
                     return f"no receipt after {RECEIPT_TIMEOUT_TICKS} ticks; resent same key ({status})"
@@ -927,9 +1027,28 @@ class FirstOrbitMission:
                 self.save()
             return payload
         intent, batch = payload
-        key, status = self.dx.submit(self.name + ":" + st["step"], batch, w.tick, intent, st["attempt"])
+        est_usd = float(st.get("est_cost_usd") or 0.0) if st["step"] == "buy_propellant" else 0.0
+        key, status = self.dx.submit(
+            self.name + ":" + st["step"],
+            batch,
+            w.tick,
+            intent,
+            st["attempt"],
+            estimated_usd=est_usd,
+        )
         if status == "rate_limited":
             return f"{intent}: rate_limited (deferred to next tick)"
+        if status == "awaiting_approval":
+            if st.get("last_wait") != f"awaiting_approval:{key}":
+                log.warning(
+                    "mission %s [%s] paused awaiting Navasini/Karan approval (key=%s)",
+                    self.name,
+                    st["step"],
+                    key,
+                )
+                st["last_wait"] = f"awaiting_approval:{key}"
+                self.save()
+            return f"{intent}: awaiting_approval"
         if status in ("queued", "deduplicated", "dry_run", "ambiguous", "transport_error"):
             st["pending"] = {"key": key, "batch": batch, "intent": intent, "tick": w.tick, "status": status}
         else:

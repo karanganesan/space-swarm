@@ -16,11 +16,13 @@ Safety invariants:
 """
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..approval import ApprovalGate, ApprovalGrant, HumanApprovalRequired, verify_grant
 from ..db import GroundDB
 from ..twin.vm import VmCompileError
 from . import registry
@@ -179,6 +181,64 @@ def _record_hitl_run(db: GroundDB, *, kind: str, prog: registry.FswProgram, phas
         )
 
 
+def _call_stand(
+    fn: Any,
+    request: dict,
+    *,
+    i_accept_fee_usd: float,
+    approval: ApprovalGrant | None = None,
+) -> dict:
+    """Invoke a client HITL test-stand method, passing `approval` when supported."""
+    try:
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_var_kw or "approval" in params:
+            return fn(request, i_accept_fee_usd=i_accept_fee_usd, approval=approval)
+        return fn(request, i_accept_fee_usd=i_accept_fee_usd)
+    except (TypeError, ValueError):
+        return fn(request, i_accept_fee_usd=i_accept_fee_usd)
+
+
+def _authorize_hitl(
+    db: GroundDB,
+    *,
+    intent: str,
+    summary: str,
+    worst_case_usd: float,
+    approval: ApprovalGrant | None,
+    approval_gate: ApprovalGate | None,
+    require_human_approval: bool,
+) -> tuple[ApprovalGate | None, ApprovalGrant | None]:
+    if not require_human_approval:
+        return approval_gate, approval
+    gate = approval_gate if approval_gate is not None else ApprovalGate(db)
+    if approval is not None:
+        verify_grant(
+            approval,
+            required_scopes=("hitl",),
+            estimated_usd=worst_case_usd,
+            secret=gate._secret(),
+        )
+        return gate, approval
+    grant = gate.find_valid_grant(("hitl",), estimated_usd=worst_case_usd)
+    if grant is not None:
+        return gate, grant
+    req_id = gate.record_request(
+        scopes=("hitl",),
+        intent=intent,
+        summary=summary,
+        estimated_usd=worst_case_usd,
+    )
+    raise HumanApprovalRequired(
+        f"Human approval from Navasini or Karan is required before running {intent} "
+        f"(est. ${worst_case_usd:,.0f}). Approve with: gs approve {req_id} --by navasini|karan",
+        scopes=("hitl",),
+        estimated_usd=worst_case_usd,
+        request_id=req_id,
+    )
+
+
 def qualify_flight(
     db: GroundDB,
     client: Any,
@@ -198,6 +258,9 @@ def qualify_flight(
     accept_fee_usd: float = 0.0,
     promote_on_pass: bool = False,
     manifest_path: Path | None = None,
+    approval: ApprovalGrant | None = None,
+    approval_gate: ApprovalGate | None = None,
+    require_human_approval: bool = True,
 ) -> dict:
     """Run metered HITL flight qualification for `program_name` across `seeds`.
 
@@ -243,74 +306,97 @@ def qualify_flight(
             f"pass accept_fee_usd>={worst_case_usd:.0f}"
         )
 
+    # 3b. Require verified Navasini/Karan human approval for metered HITL stand.
+    gate, grant = _authorize_hitl(
+        db,
+        intent=f"HITL flight stand ({prog.name}, {len(seed_list)} run(s))",
+        summary=(
+            f"HITL flight stand for {prog.version_name} on {blueprint_id} "
+            f"({len(seed_list)} run(s), est. ${worst_case_usd:,.0f})"
+        ),
+        worst_case_usd=worst_case_usd,
+        approval=approval,
+        approval_gate=approval_gate,
+        require_human_approval=require_human_approval,
+    )
+
     # 4. Dispatch runs sequentially with ZERO auto-retry.
     runs: list[dict[str, Any]] = []
     spent_usd = 0.0
     track_booster = booster_prog is not None and prog.phase == "ascent"
 
-    for seed in seed_list:
-        req: dict[str, Any] = {
-            "blueprint_id": blueprint_id,
-            "phase": prog.phase,
-            "body_node_id": body_node_id,
-            "payload_mass_t": float(payload_mass_t),
-            "script": prog.source,
-        }
-        if spaceport_id is not None:
-            req["spaceport_id"] = spaceport_id
-        if wind_shear_ms is not None:
-            req["wind_shear_ms"] = float(wind_shear_ms)
-        if launch_azimuth_deg is not None:
-            req["launch_azimuth_deg"] = float(launch_azimuth_deg)
-        if booster_prog is not None:
-            req["booster_script"] = booster_prog.source
-        if entry_speed_ms is not None:
-            req["entry_speed_ms"] = float(entry_speed_ms)
-        if entry_fpa_deg is not None:
-            req["entry_fpa_deg"] = float(entry_fpa_deg)
-        if fuel_fraction is not None:
-            req["fuel_fraction"] = float(fuel_fraction)
-        if seed is not None:
-            req["dispersion_seed"] = int(seed)
+    try:
+        for seed in seed_list:
+            req: dict[str, Any] = {
+                "blueprint_id": blueprint_id,
+                "phase": prog.phase,
+                "body_node_id": body_node_id,
+                "payload_mass_t": float(payload_mass_t),
+                "script": prog.source,
+            }
+            if spaceport_id is not None:
+                req["spaceport_id"] = spaceport_id
+            if wind_shear_ms is not None:
+                req["wind_shear_ms"] = float(wind_shear_ms)
+            if launch_azimuth_deg is not None:
+                req["launch_azimuth_deg"] = float(launch_azimuth_deg)
+            if booster_prog is not None:
+                req["booster_script"] = booster_prog.source
+            if entry_speed_ms is not None:
+                req["entry_speed_ms"] = float(entry_speed_ms)
+            if entry_fpa_deg is not None:
+                req["entry_fpa_deg"] = float(entry_fpa_deg)
+            if fuel_fraction is not None:
+                req["fuel_fraction"] = float(fuel_fraction)
+            if seed is not None:
+                req["dispersion_seed"] = int(seed)
 
-        resp = client.test_stand_flight(req, i_accept_fee_usd=FLIGHT_STAND_FEE_USD)
-        now = time.time()
-        spent_usd += FLIGHT_STAND_FEE_USD
+            resp = _call_stand(
+                client.test_stand_flight,
+                req,
+                i_accept_fee_usd=FLIGHT_STAND_FEE_USD,
+                approval=grant,
+            )
+            now = time.time()
+            spent_usd += FLIGHT_STAND_FEE_USD
 
-        outcome = resp.get("outcome") if isinstance(resp, dict) else None
-        run_passed = outcome == "success"
-        booster_rec = resp.get("booster_recovered") if isinstance(resp, dict) else None
+            outcome = resp.get("outcome") if isinstance(resp, dict) else None
+            run_passed = outcome == "success"
+            booster_rec = resp.get("booster_recovered") if isinstance(resp, dict) else None
 
-        run_summary: dict[str, Any] = {
-            "seed": seed,
-            "outcome": outcome,
-            "passed": run_passed,
-            "cost_usd": FLIGHT_STAND_FEE_USD,
-            "response": resp,
-        }
-        if track_booster or booster_rec is not None:
-            run_summary["booster_recovered"] = None if booster_rec is None else bool(booster_rec)
-        runs.append(run_summary)
+            run_summary: dict[str, Any] = {
+                "seed": seed,
+                "outcome": outcome,
+                "passed": run_passed,
+                "cost_usd": FLIGHT_STAND_FEE_USD,
+                "response": resp,
+            }
+            if track_booster or booster_rec is not None:
+                run_summary["booster_recovered"] = None if booster_rec is None else bool(booster_rec)
+            runs.append(run_summary)
 
-        _record_hitl_run(
-            db,
-            kind="flight",
-            prog=prog,
-            phase=prog.phase,
-            scenario=None,
-            blueprint_id=blueprint_id,
-            body_node_id=body_node_id,
-            booster_program=booster_prog.name if booster_prog else None,
-            seed=seed,
-            ticks=None,
-            outcome=outcome,
-            passed=run_passed,
-            booster_recovered=None if booster_rec is None else bool(booster_rec),
-            cost_usd=FLIGHT_STAND_FEE_USD,
-            request=req,
-            response=resp,
-            now=now,
-        )
+            _record_hitl_run(
+                db,
+                kind="flight",
+                prog=prog,
+                phase=prog.phase,
+                scenario=None,
+                blueprint_id=blueprint_id,
+                body_node_id=body_node_id,
+                booster_program=booster_prog.name if booster_prog else None,
+                seed=seed,
+                ticks=None,
+                outcome=outcome,
+                passed=run_passed,
+                booster_recovered=None if booster_rec is None else bool(booster_rec),
+                cost_usd=FLIGHT_STAND_FEE_USD,
+                request=req,
+                response=resp,
+                now=now,
+            )
+    finally:
+        if gate is not None and grant is not None and spent_usd > 0.0:
+            gate.consume(grant, spent_usd)
 
     all_passed = bool(runs) and all(r["passed"] for r in runs)
     promoted = False
@@ -332,6 +418,8 @@ def qualify_flight(
         "total_runs": len(runs),
         "estimated_cost_usd": worst_case_usd,
         "spent_usd": spent_usd,
+        "approved_by": grant.approver if grant else None,
+        "approval_grant_id": grant.grant_id if grant else None,
         "promoted": promoted,
         "completed_at": time.time(),
         "runs": runs,
@@ -356,6 +444,9 @@ def qualify_autonomy(
     accept_fee_usd: float = 0.0,
     promote_on_pass: bool = False,
     manifest_path: Path | None = None,
+    approval: ApprovalGrant | None = None,
+    approval_gate: ApprovalGate | None = None,
+    require_human_approval: bool = True,
 ) -> dict:
     """Run metered HITL site-autonomy qualification across `scenarios`.
 
@@ -390,52 +481,75 @@ def qualify_autonomy(
             f"pass accept_fee_usd>={worst_case_usd:.0f}"
         )
 
+    # 3b. Require verified Navasini/Karan human approval for metered HITL stand.
+    gate, grant = _authorize_hitl(
+        db,
+        intent=f"HITL autonomy stand ({prog.name}, {len(scenario_list)} scenario(s))",
+        summary=(
+            f"HITL autonomy stand for {prog.version_name} "
+            f"({len(scenario_list)} scenario(s), est. ${worst_case_usd:,.0f})"
+        ),
+        worst_case_usd=worst_case_usd,
+        approval=approval,
+        approval_gate=approval_gate,
+        require_human_approval=require_human_approval,
+    )
+
     # 4. Dispatch runs sequentially with ZERO auto-retry.
     runs: list[dict[str, Any]] = []
     spent_usd = 0.0
-    for scenario in scenario_list:
-        req: dict[str, Any] = {
-            "code": prog.source,
-            "scenario": scenario,
-            "ticks": int(ticks),
-            "seed": int(seed),
-        }
-        resp = client.test_stand_autonomy(req, i_accept_fee_usd=AUTONOMY_STAND_FEE_USD)
-        now = time.time()
-        spent_usd += AUTONOMY_STAND_FEE_USD
+    try:
+        for scenario in scenario_list:
+            req: dict[str, Any] = {
+                "code": prog.source,
+                "scenario": scenario,
+                "ticks": int(ticks),
+                "seed": int(seed),
+            }
+            resp = _call_stand(
+                client.test_stand_autonomy,
+                req,
+                i_accept_fee_usd=AUTONOMY_STAND_FEE_USD,
+                approval=grant,
+            )
+            now = time.time()
+            spent_usd += AUTONOMY_STAND_FEE_USD
 
-        run_passed = _autonomy_run_passed(resp)
-        outcome = (resp.get("outcome") if isinstance(resp, dict) else None) or ("success" if run_passed else "failed")
+            run_passed = _autonomy_run_passed(resp)
+            outcome = (resp.get("outcome") if isinstance(resp, dict) else None) or ("success" if run_passed else "failed")
 
-        runs.append({
-            "scenario": scenario,
-            "ticks": int(ticks),
-            "seed": int(seed),
-            "outcome": outcome,
-            "passed": run_passed,
-            "cost_usd": AUTONOMY_STAND_FEE_USD,
-            "response": resp,
-        })
+            runs.append({
+                "scenario": scenario,
+                "ticks": int(ticks),
+                "seed": int(seed),
+                "outcome": outcome,
+                "passed": run_passed,
+                "cost_usd": AUTONOMY_STAND_FEE_USD,
+                "response": resp,
+            })
 
-        _record_hitl_run(
-            db,
-            kind="autonomy",
-            prog=prog,
-            phase=None,
-            scenario=scenario,
-            blueprint_id=None,
-            body_node_id=None,
-            booster_program=None,
-            seed=int(seed),
-            ticks=int(ticks),
-            outcome=outcome,
-            passed=run_passed,
-            booster_recovered=None,
-            cost_usd=AUTONOMY_STAND_FEE_USD,
-            request=req,
-            response=resp,
-            now=now,
-        )
+            _record_hitl_run(
+                db,
+                kind="autonomy",
+                prog=prog,
+                phase=None,
+                scenario=scenario,
+                blueprint_id=None,
+                body_node_id=None,
+                booster_program=None,
+                seed=int(seed),
+                ticks=int(ticks),
+                outcome=outcome,
+                passed=run_passed,
+                booster_recovered=None,
+                cost_usd=AUTONOMY_STAND_FEE_USD,
+                request=req,
+                response=resp,
+                now=now,
+            )
+    finally:
+        if gate is not None and grant is not None and spent_usd > 0.0:
+            gate.consume(grant, spent_usd)
 
     all_passed = bool(runs) and all(r["passed"] for r in runs)
     promoted = False
@@ -456,6 +570,8 @@ def qualify_autonomy(
         "total_runs": len(runs),
         "estimated_cost_usd": worst_case_usd,
         "spent_usd": spent_usd,
+        "approved_by": grant.approver if grant else None,
+        "approval_grant_id": grant.grant_id if grant else None,
         "promoted": promoted,
         "completed_at": time.time(),
         "runs": runs,
