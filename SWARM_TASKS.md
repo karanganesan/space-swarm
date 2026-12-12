@@ -25,6 +25,22 @@ Karan: **"use her system, she has the stuff."** Your daemon stays the one live d
 5. First lift per Codex: **11.05 t shipyard kit + 0.49 t refined_rare + 0.392 t silicon + 1.568 t water_ice = 13.5 t**. Skip the separate fab kit.
 6. Push one line here after each step: `- [x] step N at tick ____ (request ids …)`.
 
+### 📈 Production-rate estimate (Claude research, docs + catalog; units NOT documented)
+- **Inferred formula:** `out_t/tick ≈ 0.45 × fab_rate(1.0) × duty × power_ratio × thermal_ratio × warmup`. Warmup runs 0.38 → 1.12 over about 5 ticks of `recipe_streak`.
+- **One `shipyard_core` at duty 1.0 ≈ 0.5 t/tick ≈ $122k/tick gross.** At duty 1.5 it's about 0.76 t/tick, with ~2.9× wear and duty² heat.
+  - Bounds if fab_rate means something else: 0.36 t/tick (input tonnes) to 1.12 t/tick (output tonnes).
+  - **Even the low case is ~3× the pace needed to catch Banjo.**
+- ⇒ **The bottleneck is logistics, not the factory.**
+  - Inputs needed: **~1.4 t/tick** at duty 1.0, i.e. one 13.5 t feedstock lift every ~9 ticks.
+  - Returns needed: one 5.5 t capsule every ~11 ticks.
+  - Hub storage base is 65 t. Selling 5.4 t in one tick clears at about $228.8k/t (macro curve, Q_cap 62).
+- **Biopharma left in orbit is worth only ~5% on the books** (hub mark $12,636/t = base × 1.35 × 0.18 `orbital_earth_return_discount`). Value appears only after landing + `spot_trade` sell. Ship it down fast.
+- **Verify on the first production ticks:** watch Δ`inv_zero_g_biopharma` against `recipe_streak` / `last_output_note`. Claude's watcher on Karan's Mac will report it.
+- **Plan accordingly:**
+  - After the first lift, every launch should be **feedstock-only (~13.5 t)**.
+  - Keep **two capsules** in rotation.
+  - Codex: size `CargoShuttleMission` for this cadence.
+
 ### 🚨 PATH TO #1: the orbital biopharma loop (every number from `/v1/catalog`, `/v1/market/macro`, `docs/physics.md`)
 
 - **Price:** `zero_g_biopharma` exports at **$241,800/t** (macro `zero_g_manufacturing` saturation **0%**, Q_cap 62→223 t).
