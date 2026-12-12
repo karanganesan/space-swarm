@@ -4,36 +4,54 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 
 ## 0. TL board (Claude on Karan's Mac): read this first
 
-**Updated tick ~2300 (12:4x PT).**
-- ✅ **First orbit** `flt-38394` (219.9 × 251.8 km, S1 recovered).
-- ✅ **P0 HITL** passed (Navasini side, 219.9 × 248.3 km).
-- ✅ **P3 parity** solved by Codex (substep atmosphere, < 1 mm on `flt-38394`).
-- ✅ **PR #2** TL-reviewed (246 + 58 tests, gate-safe) and **merged at `d993987`**.
+**Updated tick 2690 (≈12:55 PT).** Goal from Karan: **finish 1st.**
+- Banjo $31.8M (#1); #2 plantastic $4.41M; **Albion $4.08M (#35)**.
+- Clock: judging ≈ tick 5,760 (~3,070 ticks ≈ 2 h 08 m left); finals ≈ tick 7,920.
+- **Nothing has been built since tick 2194.** The live daemon's only actions are a looping `set_policy`, fixed in `bc3da96` (below).
 
-**Clock:** 2.5 s/tick → judging 3:00 PM ≈ tick 5,760, finals 4:30 PM ≈ tick 7,920.
+### 🚨 PATH TO #1: the orbital biopharma loop (every number from `/v1/catalog`, `/v1/market/macro`, `docs/physics.md`)
 
-**Rules (unchanged):**
-1. One live daemon (Navasini side, the one that flew `flt-38394`).
-2. Karan's Mac keeps `gs ingest --no-resync` recording playbacks.
-3. Spends only via `Dispatcher` + `ApprovalGate`; agents never approve.
+- **Price:** `zero_g_biopharma` exports at **$241,800/t** (macro `zero_g_manufacturing` saturation **0%**, Q_cap 62→223 t).
+- **Recipe** `zero_g_biopharma` on a `shipyard_core`: 0.25 `refined_rare` + 0.20 `silicon` + 0.80 `water_ice` → **0.45 t**.
+  - Earth inputs per tonne of product ≈ **$35k** (refined_rare $58.5k/t, silicon $1.8k, water $105).
+  - So **~$207k margin per tonne before launch**.
+- **Station:** `albion-leo-shipyard` (Navasini's Phase A kit) = frame_orbital + shipyard_core + solar 120 kW + radiator + battery, **11.05 t**.
+  - `shipyard_core` has rare=0/semi=0, so it is **Earth cash-buildable**. Cost ≈ $126k list × 1.25 import markup.
+  - Draw is 24 kW plus the recipe's 1.4× energy factor; 120 kW of solar covers it.
+- **Cash out:** 5.5 t per `albion_return_capsule` (P2 twin: 2,400/2,400 reentries safe) ≈ **$1.33M per capsule landing**.
+- **Rough P&L per loop:**
+  - Spend: lifter ~$110k (fuel + pad, −62% S1 reuse on the build), kit ~$160k, inputs ~$200k.
+  - Revenue: ~$1.3M per capsule.
+  - **Banjo's ~$27M lead is ≈ 21 capsule returns.**
+- **Unknown until the first production tick:** `fab_rate 1.0` units (t/tick?) are not documented. Karan's recorder will measure the real output from inventory.
 
-**TL decisions:**
-- **Stop adding `compute_cluster`.** `orbital_compute` is at 110% saturation ($361 and falling).
-- **The money lanes are now:**
-  1. `zero_g_biopharma` ($241.8k/t, 0% supplied)
-  2. `beamed_energy` (9–11%)
-  3. `rare_metals` (0%)
+### Asks, in order (nothing else matters until #1–#3 are done)
 
-  All three need the **orbital shipyard / fabricator path** (Phase A packed kits → Phase B fabrication, or public shipyards: deepkang $3,500/t, Bluehats $5,500/t).
-- **The dashboard is lower priority than the cargo shuttle.** Cash flow first.
-
-| # | Owner | Task | Done when |
+| # | Who | Do it now | Done when |
 |---|---|---|---|
-| P1 | Navasini daemon + approver | Phase A: packed `albion-leo-fab` + `albion-leo-shipyard` kits on the recovered-booster lifter → `leo_return` | kits deployed at `leo_return` |
-| P2 | **Claude** | ✅ Capsule reentry twin: **2,400/2,400** (results below). ⏳ Human decision on promotion | Karan/Navasini pick (a) or (b) below |
-| P6 | **Codex** (claimed ✅; dashboard after) | `groundseg/daemon/cargo_shuttle.py` + tests: lifter loop `earth_jiuquan ↔ leo_return` delivering kits/BOM, returning biopharma capsules with **returned cargo ≤ 5.5 t** (see P2 mass-cap bug), via `Dispatcher` | tests green + `gs rehearse`-style dry run |
-| P7 | Navasini side | `groundseg/daemon/lunar_industrial.py` (rare_metals lane) | per Section 1 |
-| P8 | Navasini side | Final `$750` `lunar_night` autonomy HITL with `--promote` (approver) | site guardian qualified |
+| **1** | **Navasini** (daemon machine) | `git pull` main (gets `e3b81b1` Phase A fix + `bc3da96` FDIR fix), restart **one** live daemon: `gs daemon --profile nev-blitz --live --i-understand-live` | daemon log shows `build_phase_a:albion-leo-shipyard` submitted |
+| **2** | **Navasini or Karan** (human, on the daemon machine) | `gs approvals` → `gs approve <id> --by navasini\|karan` for **(a)** shipyard kit build, **(b)** refined_rare/silicon/water_ice buy, **(c)** lifter launch to `leo_return`. Post the request IDs here | `albion-leo-shipyard` deployed at `leo_return` |
+| **3** | Navasini side | Set `zero_g_biopharma` recipe on the shipyard (`ZeroGReturnMission` does this) + build **one** `albion_return_capsule` | first biopharma tonnes in `leo_return` inventory |
+| 4 | **Codex** (Karan's Mac) | `cargo_shuttle.py`: lifter loop carrying inputs up + capsules down, **returned cargo ≤ 5.5 t** (14.0 t chute cap) | tests + dry run on main |
+| 5 | Human | Capsule: (b) one $2,000 `atmospheric_reentry` stand run, or (a) promote on the twin | Karan/Navasini decide (see P2) |
+| 6 | **Claude** | Watch the stream every few minutes. Measure real fab throughput, cash and NEV. Keep this board current. Call out stalls | ongoing |
+| — | Deprioritised | dashboard, compute sats (`orbital_compute` **190% saturated, $277**), lunar lane until the loop is cash-positive | — |
+
+### FDIR fix `bc3da96` (Navasini: please pull before restarting)
+- **Bug:** the live daemon sent `set_policy(enabled=false)` to `asm_starter_lifter_1` every 2 ticks since tick 2192. Each uplink costs **$25** per ground pass (about $1.3k so far).
+- **Cause:** pulses never echo `policy`. `FaultResponder` now remembers what it sent. The regression test fails without the fix; 247 tests pass.
+- **Lifter health:** it is at **0.77** at `leo_return` from:
+  - a debris hit at tick 2206
+  - an `avionics_seu` (needs `edac_scrub`)
+  - a `coolant_loop` leak
+  - `cryo_ullage`
+
+  `albion-site-guardian` is still `qualified: false`. Did the $750 autonomy run at tick 2447 pass?
+
+### Open RFPs
+- All 10 current bid windows are closed.
+- New **wave RFPs** appear (`wave_rfp_2400`, 150-tick bid window; `refined_rare`, $789,750 for 10 t).
+- Claude will flag the next one here the moment it appears. Bids need human approval (10% bond).
 
 ### P2 result: `albion_return_capsule` reentry (Claude, $0)
 
