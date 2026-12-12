@@ -17,7 +17,7 @@ from groundseg.twin.physics import Atmosphere, Dispersion, nozzle_eta
 from groundseg.twin.vm import VmProgram, VmRuntimeError
 
 from .flight import fly
-from .model import BLUEPRINT, DT, EARTH, MU, R, SITE, Case, Stack, State, rk4
+from .model import BLUEPRINT, DT, EARTH, MU, R, Case, Stack, State, rk4
 
 
 @dataclass(frozen=True)
@@ -104,7 +104,7 @@ def recover(source: str, case: Case, start: Start, disp=Dispersion(), *,
         raise ValueError("invalid altitude or booster propellant")
     if not start.t and (fuel <= 0.1 or not stage.reusable):
         raise ValueError("reusable first stage with >0.1 t required at separation")
-    air = Atmosphere("earth", SITE["elevation_m"], disp, 0.0)
+    air = Atmosphere("earth", case.site["elevation_m"], disp, 0.0)
     program, mem = VmProgram(source), dict(memory or {})
     peak_q = peak_g = last_load = 0.0
     rows = []

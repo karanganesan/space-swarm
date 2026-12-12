@@ -29,10 +29,26 @@ class Case:
     target: float = EARTH["parking_alt_m"]
     seed: int | None = None
     duration: float = 1200.0
+    pad: dict | None = None
+    blueprint: dict | None = None
+
+    @property
+    def site(self):
+        return SITE if self.pad is None else self.pad
+
+    @property
+    def design(self):
+        return BLUEPRINT if self.blueprint is None else self.blueprint
 
     def __post_init__(self):
+        if self.pad is not None:
+            for key in ("min_azimuth_deg", "max_azimuth_deg", "lat_deg", "elevation_m"):
+                if type(self.pad.get(key)) not in (float, int) or not math.isfinite(self.pad[key]):
+                    raise ValueError(f"invalid pad {key}")
+            if not -90 <= self.pad["lat_deg"] <= 90:
+                raise ValueError("invalid pad latitude")
         for key, lo, hi in [
-            ("az", SITE["min_azimuth_deg"], SITE["max_azimuth_deg"]),
+            ("az", self.site["min_azimuth_deg"], self.site["max_azimuth_deg"]),
             ("wind", 0, math.inf),
             ("payload", 0, 10000),
             ("fuel", 0, 1),
@@ -49,7 +65,7 @@ class Case:
 
     @property
     def rotation(self):
-        return earth_rot_vel_ms(SITE["lat_deg"]) * math.sin(math.radians(self.az))
+        return earth_rot_vel_ms(self.site["lat_deg"]) * math.sin(math.radians(self.az))
 
     def draws(self):
         if self.seed is None:
@@ -138,8 +154,10 @@ class Stack:
 
     def __init__(self, case: Case, disp: Dispersion):
         self.case = case
-        self.vehicle = VehicleModel.from_blueprint(BLUEPRINT)
-        self.air = Atmosphere("earth", SITE["elevation_m"], disp, case.wind)
+        self.vehicle = VehicleModel.from_blueprint(case.design)
+        if not self.vehicle.stages or not self.vehicle.fairing:
+            raise ValueError("ascent requires a staged launcher and fairing")
+        self.air = Atmosphere("earth", case.site["elevation_m"], disp, case.wind)
         self.rot = case.rotation
         self.s = State(R, 0.0, 0.0, self.rot)
         self.fuel = [stage.prop_t * case.fuel for stage in self.vehicle.stages]

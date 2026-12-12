@@ -176,11 +176,9 @@ def crosscheck(source, case):
     from groundseg.twin.vehicle import VehicleModel
     from groundseg.twin.vm import VmProgram
 
-    from .model import BLUEPRINT, SITE
-
     cfg = FlightConfig(
-        lat_deg=SITE["lat_deg"],
-        elevation_m=SITE["elevation_m"],
+        lat_deg=case.site["lat_deg"],
+        elevation_m=case.site["elevation_m"],
         azimuth_deg=case.az,
         live_wind_shear_ms=case.wind,
         payload_t=min(case.payload, 5000.0),
@@ -191,7 +189,7 @@ def crosscheck(source, case):
         run_booster=False,
     )
     local = fly(source, case, trace=False)
-    twin = FlightTwin(VehicleModel.from_blueprint(BLUEPRINT), cfg)
+    twin = FlightTwin(VehicleModel.from_blueprint(case.design), cfg)
     result = twin.run_ascent(VmProgram(source))
     reference = {
         "outcome": result.outcome,

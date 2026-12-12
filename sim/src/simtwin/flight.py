@@ -1,6 +1,7 @@
 """Offline execution of trusted ascent programs. No server-facing actions."""
 
 import hashlib
+import json
 import math
 from dataclasses import asdict
 
@@ -144,12 +145,17 @@ def fly(source: str, case=None, *, trace=True, disp=None) -> dict:
     )
     return {
         "model": "space-race-18.4-local-2",
-        "case": asdict(case),
+        "case": {k: v for k, v in asdict(case).items() if k not in ("pad", "blueprint") or v is not None},
         "dispersion": asdict(disp),
         "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
         "inputs_sha256": {
-            name: hashlib.sha256((REF / name).read_bytes()).hexdigest()
-            for name in ("starter.json", "jiuquan.json")
+            name: hashlib.sha256(
+                (REF / name).read_bytes() if value is None else
+                json.dumps(value, sort_keys=True, allow_nan=False).encode()
+            ).hexdigest() for name, value in (
+                ("starter.json" if case.blueprint is None else "blueprint", case.blueprint),
+                ("jiuquan.json" if case.pad is None else "pad", case.pad),
+            )
         },
         "summary": summary,
         "events": events,

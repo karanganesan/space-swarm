@@ -1091,23 +1091,23 @@ def test_tollbooth_intel_mission_publishes_and_dedups_and_revenue_rotates_on_sat
 
 # --------------------------------------------------------------------------- 11. Orbital Tech-Tree (Phase A / Phase B / Failed Receipt Match)
 def test_orbital_tech_tree_phase_a_kits_public_shipyard_commission_and_failed_receipt_match(db, snapshot, catalog):
-    # Catalog BOM gate accurately distinguishes orbital-fab-only vs Earth cash-buildable modules
-    assert requires_orbital_fabrication(catalog, "frame_orbital", ["solar_power_transmitter", "radiator"]) is True
-    assert requires_orbital_fabrication(catalog, "frame_orbital", ["compute_cluster", "radiator"]) is True
+    # Cash imports differ from local fabrication BOM even for semiconductors.
+    assert requires_orbital_fabrication(catalog, "frame_orbital", ["solar_power_transmitter", "radiator"]) is False
+    assert requires_orbital_fabrication(catalog, "frame_orbital", ["compute_cluster", "radiator"]) is False
     assert requires_orbital_fabrication(catalog, "frame_orbital", ["fabricator", "solar_array", "radiator", "battery_bank"]) is False
     assert requires_orbital_fabrication(catalog, "frame_orbital", ["shipyard_core", "solar_array", "radiator", "battery_bank"]) is False
     bom = blueprint_bom(catalog, "frame_orbital", ["solar_power_transmitter", "radiator"])
     assert bom["refined_rare"] == pytest.approx(0.40) and bom["zero_g_semiconductors"] == pytest.approx(0.45)
 
     # Phase A: no orbital shipyard yet -> builds albion-leo-fab & albion-leo-shipyard as packed Earth PayloadKits,
-    # NEVER issues Earth cash build_assembly for solar_power_transmitter or compute_cluster!
+    # The default dual-TX blueprint still requires a yard.
     seed_world(db, snapshot, tick=300, cash=3_500_000.0, earth_orbit_achieved=True, peering_configured=True, pad_public=True)
     client = FakeClient()
     gate = ApprovalGate(db)
     gate.issue_grant(approver="navasini", scopes=("all",), max_usd=2_000_000.0)
     dx = Dispatcher(db, client, live=True, approval_gate=gate)
     rev = RevenueFleetMission(
-        NevBlitzConfig(enable_power_fleet=True, enable_compute_fleet=True, enable_utility_optimization=False),
+        NevBlitzConfig(enable_power_fleet=True, enable_compute_fleet=False, enable_utility_optimization=False),
         db,
         dx,
         catalog,
@@ -1129,7 +1129,7 @@ def test_orbital_tech_tree_phase_a_kits_public_shipyard_commission_and_failed_re
         seq += 1
         assert rev.tick(build_world(db)) == "confirmed"
 
-    # After Phase A kits are built without an orbital shipyard + BOM, MUST wait (never cash-build solar_power_transmitter on Earth!)
+    # After Phase A kits are built without an orbital shipyard + BOM, MUST wait for the dual transmitter.
     wait_msg = rev.tick(build_world(db))
     assert "waiting for orbital shipyard_core + off-Earth BOM" in wait_msg
 

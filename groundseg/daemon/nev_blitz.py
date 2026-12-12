@@ -113,11 +113,9 @@ EARTH_NON_BUYABLE_COMMODITIES = frozenset({
     "zero_g_biopharma",
 })
 
-# Modules that require off-Earth BOM (rare/semis/pgms/thorium) and CANNOT be cash-built on Earth
+# Intrinsically vacuum-only components. Fabrication inputs are separate from import rules.
 ORBITAL_FAB_ONLY_MODULES = frozenset({
-    "solar_power_transmitter",
-    "compute_cluster",
-    "mass_driver",
+    "frame_shipyard",
     "ntp_thruster",
     "ion_thruster",
     "nuclear_core",
@@ -270,20 +268,21 @@ def blueprint_bom(catalog: dict, frame: str, modules: list[str]) -> dict[str, fl
     return totals
 
 
-def requires_orbital_fabrication(catalog: dict, frame: str, modules: list[str]) -> bool:
-    """True if any part requires off-Earth BOM (`rare`/`semi`/`pgms`/`thorium`) and CANNOT be Earth cash-built."""
+def requires_orbital_fabrication(catalog: dict, frame: str, modules: list[str], *,
+                                 solar_area_m2: float = 0.0, vacuum_only: bool = False) -> bool:
+    """Earth import eligibility, independent of the local fabrication BOM.
+
+    The area limit is for explicit design area, not solar_array module count
+    or panel output in kW. Server blueprint restrictions always win.
+    """
+    if vacuum_only or not math.isfinite(solar_area_m2) or not 0 <= solar_area_m2 <= 300:
+        return True
     cmap = _module_catalog_map(catalog)
-    for kind in [frame, *modules]:
-        k = str(kind)
-        if k in ORBITAL_FAB_ONLY_MODULES:
-            return True
-        spec = cmap.get(k) or {}
-        if any(
-            float(spec.get(f) or 0.0) > 0.0
-            for f in ("fab_rare_t", "fab_semiconductors_t", "fab_pgms_t", "fab_thorium_t")
-        ):
-            return True
-    return False
+    tx = modules.count("solar_power_transmitter")
+    if tx > 1 or (tx and float((cmap.get("solar_power_transmitter") or {}).get("power_gen_kw") or 420) > 420):
+        return True
+    return any(k in ORBITAL_FAB_ONLY_MODULES or (cmap.get(k) or {}).get("vacuum_only")
+               for k in [frame, *modules])
 
 
 def _blueprint_dry_mass_t(catalog: dict, frame: str, modules: list[str]) -> float:
@@ -1547,8 +1546,7 @@ class RevenueFleetMission:
                 )
 
         # 4. Orbital tech-tree aware satellite & infrastructure builds:
-        #    NEVER issue Earth cash `build_assembly` for modules with off-Earth BOM
-        #    (`solar_power_transmitter`, `compute_cluster`, etc.).
+        #    Enforce registered vacuum-only restrictions even on importable module combinations.
         #    - Phase B: If an orbital shipyard (own or public rival) + off-Earth BOM are available
         #      at an orbital node, fabricate the top-ranked `beamed_power` / `orbital_compute`
         #      satellite directly in orbit via `use_local_fabrication=True` or `commission_shipyard_build`.
@@ -1559,7 +1557,11 @@ class RevenueFleetMission:
             bp_name = opt["blueprint_name"]
             opt_frame = str(opt["frame"])
             opt_modules = list(opt["modules"])
-            needs_orbital = requires_orbital_fabrication(self.catalog, opt_frame, opt_modules)
+            bp = w.blueprints.get(self._find_blueprint_id(w, bp_name)) or {}
+            needs_orbital = requires_orbital_fabrication(
+                self.catalog, opt_frame, opt_modules,
+                vacuum_only=bool(bp.get("vacuum_only")), solar_area_m2=float(bp.get("solar_area_m2") or 0),
+            )
 
             if needs_orbital:
                 bom = blueprint_bom(self.catalog, opt_frame, opt_modules)

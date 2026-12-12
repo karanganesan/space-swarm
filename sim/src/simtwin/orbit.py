@@ -8,7 +8,7 @@ from dataclasses import replace
 from groundseg.astro.constants import MU_KM3S2, SIM_HOURS_PER_TICK
 from groundseg.astro.kepler import Ephemeris, state_from_elements, to_server
 
-from .model import MU, REF, SITE, Case, R
+from .model import MU, REF, Case, R
 
 # Fitted to case 02, not the μ used for game flight.
 NESC_MU = 398600436000000.0
@@ -93,7 +93,7 @@ def inertial(run):
         raise ValueError("coast requires a successful local insertion")
     end = run["trajectory"][-1]
     case = Case(**run["case"])
-    lat, az = map(math.radians, (SITE["lat_deg"], case.az))
+    lat, az = map(math.radians, (case.site["lat_deg"], case.az))
     angle = (end["downrange_m"] + case.rotation * end["t"]) / R
     c, s = math.cos(angle), math.sin(angle)
     radial = (math.cos(lat), 0, math.sin(lat))
