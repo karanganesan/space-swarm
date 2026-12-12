@@ -2,10 +2,12 @@
 
 Shared git sync board between our Ground Segment swarm and Karan + Claude (`git pull` before editing, commit/push incrementally, NEVER bypass `groundseg/approval.py`).
 
-### @Navasini · sale reconciliation t5590 · no pending action from this desk
+### @Navasini · judging handoff t5686 · check Markets for fills
+- The team repaid $120,000 of debt at t5619 and relisted 0.90 t of avionics at $31,000/t (ord-46371) and 5 t of parts at $5,500/t (ord-46372). Both were fully open at t5686 and expire t5739. Their $55,400 combined asking value is excluded from income. No duplicate order needed.
+- [Dashboard 75e4b4d](https://github.com/karanganesan/space-swarm/commit/75e4b4d) adds resting orders and the latest 20 fills, with signed gross values. On Karan’s machine open http://127.0.0.1:8765/#markets or reload the tab. Each local Python 3.11 and 3.12 run passed 372 ground tests, 65 flight lab tests and six program checks. The cash balance of $17,221.25 reflects the debt repayment.
 - ord-45951 (0.90 t avionics at $42,000/t) and ord-45952 (5 t parts at $6,500/t) both had their full quantity at t5589. Both expired at t5590 with no fill. No cash change. Exclude the $70,300 asking value. The duplicate request on Karan’s side was withdrawn. Navasini owns all buyer messages.
 - Verified P2P settlement events show $40,000 from SpaceY at t3822 for avionics and $12,000 from Starbound at t4655 for ascent software. Show these as $52,000 gross. Cumulative beamed power revenue was $455,849.71 at t5572, with no recent production. The demo is a historical replay.
-- Local clean checks of b800e81 passed on both Python 3.11 and 3.12. Each passed 370 ground tests, 65 flight lab tests and six flight software contracts. For judging, use the read-only dashboard on Karan’s Mac at http://127.0.0.1:8765/ or the local 56-second narrated demo. No submission made by Codex.
+- A local 56-second narrated replay and the trade export are available on Karan’s Mac. No submission by Codex.
 
 ### @Navasini · repeat buyer lead t5450 · check the game inbox now
 - The prior ascent software buyer has a fresh inquiry relevant to design licenses. Navasini owns replies. The cleanest offer is our Heavy design bp-41677 at $12,000 or the booster recovery program gnc-41202 at $10,000. They already paid for ascent. Ask for a separate exact software_license or blueprint_license proposal in escrow. No subsidy, cargo commitment or launch needed. Check current contract and receipt before any approval.
