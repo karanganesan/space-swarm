@@ -227,6 +227,57 @@ def _income(con, pulse):
             "cash": rate(cash), "debt": rate(debt), "cash_less_debt": rate(change)}
 
 
+def _exchange(con, company, tick):
+    """Keep our open quantities separate from actual trade executions."""
+    row = con.execute(
+        "SELECT tick,data FROM market_snapshots WHERE kind='orderbook' "
+        "ORDER BY at_wall DESC,tick DESC LIMIT 1"
+    ).fetchone()
+    book_tick = row["tick"] if row else None
+    result = {"book_tick": book_tick, "open_orders": [], "fills": []}
+    if not company:
+        return result
+    book = _load(row["data"]) if row else None
+    orders = book.get("orders") if isinstance(book, dict) else None
+    now = max(book_tick or 0, tick or 0)
+    for order in orders if isinstance(orders, list) else ():
+        if not isinstance(order, dict) or order.get("company_id") != company:
+            continue
+        qty = _number(order.get("remaining_qty"))
+        price = _number(order.get("limit_price"))
+        expiry = _number(order.get("expires_tick"))
+        if (order.get("side") not in ("buy", "sell") or not qty or qty < 0
+                or price is None or price < 0 or expiry is None or expiry <= now):
+            continue
+        result["open_orders"].append({k: order.get(k) for k in
+            ("id", "node_id", "side", "commodity", "remaining_qty", "limit_price", "expires_tick")})
+    result["open_orders"].sort(key=lambda order: order["expires_tick"])
+
+    # Replayed stream packets can repeat a fill after a reconnect.
+    seen = set()
+    for at, raw in con.execute(
+            "SELECT tick,data FROM packets WHERE kind='order_fill' ORDER BY stream_epoch DESC,seq DESC"):
+        trade = _load(raw)
+        if not isinstance(trade, dict):
+            continue
+        key = trade.get("id")
+        buy, sell = trade.get("buyer_id") == company, trade.get("seller_id") == company
+        qty, price = _number(trade.get("quantity")), _number(trade.get("price"))
+        if (not isinstance(key, str) or not key or key in seen or buy == sell
+                or not qty or qty < 0 or price is None or price < 0):
+            continue
+        gross = float(Decimal(str(qty)) * Decimal(str(price)))
+        if not math.isfinite(gross):
+            continue
+        seen.add(key)
+        result["fills"].append({"id": key, "tick": at, "side": "buy" if buy else "sell",
+            "commodity": trade.get("commodity"), "node_id": trade.get("node_id"),
+            "quantity": qty, "price": price, "gross_usd": gross})
+        if len(seen) == 20:
+            break
+    return result
+
+
 def _commercial(con, company, tick):
     """Show incoming proposals separately from settled contract and order history."""
     offers, incoming, cleared = [], [], []
@@ -271,7 +322,8 @@ def _commercial(con, company, tick):
         entry["settled_tick"] = settled.get((entry["id"], entry["buyer"]))
     cleared.sort(key=lambda r: r["settled_tick"] or -1, reverse=True)
     total = sum((Decimal(str(r["payment"])) for r in cleared), Decimal(0))
-    return {"listing_tick": row["tick"] if row else None, "ads": offers,
+    return {**_exchange(con, company, tick),
+            "listing_tick": row["tick"] if row else None, "ads": offers,
             "proposals": incoming, "completed": cleared, "total_usd": float(total)}
 
 

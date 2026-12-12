@@ -446,6 +446,16 @@ function markets(d) {
     section("Settled receipts",["Contract","Buyer","Asset","Settled","Received"],(sales.completed||[]).map(p=>[
       stack(title(p.kind),p.id),p.buyer,p.asset,tick(p.settled_tick),dollars(p.payment,2)]),
       "No settled receipts recorded",true,"Completed P2P sales only. Market purchases and solar earnings are separate."),
+    section("Our resting orders",["Order","Commodity","Hub","Remaining","Limit / t","Expires"],
+      (sales.open_orders||[]).map(o=>[stack(title(o.side),o.id),title(o.commodity),title(o.node_id),
+        label(o.remaining_qty,"t",3),dollars(o.limit_price,2),tick(o.expires_tick)]),
+      num(sales.book_tick)?"No open orders in this snapshot":"Waiting for the order book",true,
+      tick(sales.book_tick)+" · An order earns nothing until a buyer and seller match."),
+    section("Recent market fills",["Trade","Tick","Commodity","Quantity","Price / t","Gross"],
+      (sales.fills||[]).map(f=>[stack(title(f.side),f.id),tick(f.tick),stack(title(f.commodity),title(f.node_id)),
+        label(f.quantity,"t",3),dollars(f.price,2),el("b",f.side==="sell"?"good":"",
+          (f.side==="sell"?"+":"−")+dollars(f.gross_usd,2))]),
+      "No market fills recorded",true,"Latest 20 trades before fees. Purchases have a minus sign."),
     section("Buyers on the book",["Commodity","Hub","Bid / t","Bid depth"],active.map(b=>[
       title(b.commodity),title(b.node_id),dollars(b.bid,2),label(b.bid_depth_t,"t",3)]),
       "No bids in this snapshot",false,"Check inventory and buyer depth before quoting."),

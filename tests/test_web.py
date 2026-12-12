@@ -76,6 +76,35 @@ def test_proposals_are_not_income_and_purchases_are_not_sales(db):
     assert [r["settled_tick"] for r in sales["completed"]] == [18]
 
 
+def test_resting_orders_exclude_expired_foreign_and_filled(db):
+    db.set_meta("company_id", "ours")
+    db.ingest_packets(1, [pulse(1, 20, 10, 0, 0, 0)], "test")
+    order = {"id": "sell", "company_id": "ours", "side": "sell", "quantity": 5,
+             "remaining_qty": 2, "limit_price": 5500, "expires_tick": 22, "private": "HIDDEN"}
+    db.save_market_snapshot(18, "orderbook", {"orders": [
+        order, {**order, "expires_tick": 20}, {**order, "remaining_qty": 0},
+        {**order, "company_id": "foreign"}, {**order, "remaining_qty": True}, None]})
+    sales = snapshot(db.conn)["sales"]
+    assert sales["book_tick"] == 18
+    assert [o["remaining_qty"] for o in sales["open_orders"]] == [2]
+    assert "HIDDEN" not in json.dumps(sales)
+    assert not sales["fills"] and sales["total_usd"] == 0
+
+
+def test_market_fills_deduplicate_and_never_inflate_contracts(db):
+    db.set_meta("company_id", "ours")
+    buy = {"id": "first", "buyer_id": "ours", "seller_id": "other", "quantity": 3.669, "price": 4500}
+    sell = {**buy, "id": "second", "seller_id": "ours", "buyer_id": "other", "quantity": .9}
+    items = [buy, sell, sell, {**buy, "id": "foreign", "buyer_id": "other2"},
+             {**buy, "id": "self", "seller_id": "ours"}, {**sell, "id": "empty", "quantity": 0}]
+    db.ingest_packets(1, [{"kind": "order_fill", "seq": n, "tick": n, "data": r}
+                          for n, r in enumerate(items, 1)], "test")
+    sales = snapshot(db.conn)["sales"]
+    assert sales["total_usd"] == 0
+    assert [(r["side"], r["gross_usd"]) for r in sales["fills"]] == [
+        ("sell", 4050), ("buy", 16510.50)]
+
+
 def test_queue_only_copies_real_pending_ids_and_hides_action_bodies(db):
     gate = ApprovalGate(db)
     request = gate.record_request(scopes=["spend"], intent="build", summary="example",
