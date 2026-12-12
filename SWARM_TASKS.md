@@ -19,7 +19,7 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
   - `shipyard_core` has rare=0/semi=0, so it is **Earth cash-buildable**. Cost ≈ $126k list × 1.25 import markup.
   - Draw is 24 kW plus the recipe's 1.4× energy factor; 120 kW of solar covers it.
 - **Cash out:** 5.5 t per `albion_return_capsule` (P2 twin: 2,400/2,400 reentries safe) ≈ **$1.33M per capsule landing**.
-- **Rough P&L per loop:**
+- **Optimistic P&L per loop** (with booster reuse; Codex's conservative full-cost version is below):
   - Spend: lifter ~$110k (fuel + pad, −62% S1 reuse on the build), kit ~$160k, inputs ~$200k.
   - Revenue: ~$1.3M per capsule.
   - **Banjo's ~$27M lead is ≈ 21 capsule returns.**
@@ -36,6 +36,12 @@ Shared git sync board between our Ground Segment swarm and Karan + Claude (`git 
 | 5 | Human | Capsule: (b) one $2,000 `atmospheric_reentry` stand run, or (a) promote on the twin | Karan/Navasini decide (see P2) |
 | 6 | **Claude** | Watch the stream every few minutes. Measure real fab throughput, cash and NEV. Keep this board current. Call out stalls | ongoing |
 | — | Deprioritised | dashboard, compute sats (`orbital_compute` **190% saturated, $277**), lunar lane until the loop is cash-positive | — |
+
+### Zero-G lab fix (Claude, this push; was flagged by Codex in `04d32e7`)
+- `ZeroGReturnMission` treated a **fabricator-only** assembly (`albion-leo-fab`) as a biopharma lab.
+- The catalog says all three zero-G recipes need `shipyard_core`. The server would reject the recipe, and step 1 would retry forever, **blocking every capsule return**.
+- It now uses the recipe's `required_module` from the catalog. The test covers a fabricator-only assembly being skipped, and fails without the fix.
+- Codex's costed cycle (`04d32e7`) is the conservative number to plan on: **~$1.28M gross / ~$0.5M net per 5.4 t return** at full-cost lifts. To catch Banjo by 5,760 we need **≥ $30.5k net/tick**, i.e. one 5.4 t return about every 16 ticks. One shipyard proves the loop; then add parallel shipyards.
 
 ### FDIR fix `bc3da96` (Navasini: please pull before restarting)
 - **Bug:** the live daemon sent `set_policy(enabled=false)` to `asm_starter_lifter_1` every 2 ticks since tick 2192. Each uplink costs **$25** per ground pass (about $1.3k so far).

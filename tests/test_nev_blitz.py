@@ -845,7 +845,14 @@ def test_zero_g_return_mission_configures_lab_and_pauses_launch_until_navasini_a
             "id": "bp_zg_lab",
             "name": "albion_biopharma_lab",
             "frame": "frame_orbital",
-            "modules": ["fabricator", "solar_array", "radiator", "battery_bank", "cargo_bay"],
+            "modules": ["shipyard_core", "solar_array", "radiator", "battery_bank", "cargo_bay"],
+        },
+        # Live catalog: zero_g_biopharma requires shipyard_core, so this must be skipped.
+        "bp_fab_only": {
+            "id": "bp_fab_only",
+            "name": "albion-leo-fab",
+            "frame": "frame_orbital",
+            "modules": ["fabricator", "solar_array", "radiator", "battery_bank"],
         },
         "bp_capsule": {
             "id": "bp_capsule",
@@ -858,6 +865,15 @@ def test_zero_g_return_mission_configures_lab_and_pauses_launch_until_navasini_a
         },
     }
     extra_asm = {
+        "asm_aa_fab": {
+            "assembly_id": "asm_aa_fab",
+            "label": "LEO Fab (no shipyard_core)",
+            "blueprint_id": "bp_fab_only",
+            "node_id": "leo_return",
+            "in_transit": False,
+            "policy": {"recipe": None, "enabled": True},
+            "utility_tariff": {},
+        },
         "asm_zg_lab": {
             "assembly_id": "asm_zg_lab",
             "label": "LEO Biopharma Lab",
@@ -902,6 +918,7 @@ def test_zero_g_return_mission_configures_lab_and_pauses_launch_until_navasini_a
     assert "queued" in zg.tick(build_world(db))
     pol_act = client.posts[-1][1][0]
     assert pol_act["kind"] == "set_policy" and pol_act["recipe"] == "zero_g_biopharma"
+    assert pol_act["assembly_id"] == "asm_zg_lab"  # fabricator-only asm_aa_fab sorts first but is skipped
     emit_receipt(db, 1, 151, "Updated policy on asm_zg_lab")
     assert zg.tick(build_world(db)) == "confirmed"
 

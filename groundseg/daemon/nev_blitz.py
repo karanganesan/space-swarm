@@ -2042,12 +2042,20 @@ class ZeroGReturnMission:
     def save(self) -> None:
         self.db.set_meta(self.key, self.state)
 
+    def _required_module(self, recipe: str) -> str:
+        """Module the catalog requires for `recipe`; all three zero-G recipes need `shipyard_core`."""
+        recs = (self.catalog or {}).get("recipes") or {}
+        r = recs.get(recipe) if isinstance(recs, dict) else next(
+            (x for x in recs if isinstance(x, dict) and x.get("id") == recipe), None)
+        return str((r or {}).get("required_module") or "shipyard_core")
+
     @staticmethod
-    def _is_zero_g_lab(asm, bp: dict | None) -> bool:
+    def _is_zero_g_lab(asm, bp: dict | None, required_module: str = "shipyard_core") -> bool:
+        # A plain fabricator cannot run vibration-sensitive zero-G recipes: the
+        # server rejects the recipe and step 1 would retry forever, blocking returns.
         if asm.in_transit or not asm.node_id or _is_earth_node(asm.node_id):
             return False
-        mods = set((bp or {}).get("modules") or [])
-        return bool(mods & {"fabricator", "shipyard_core"}) or float((bp or {}).get("fab_rate") or 0.0) > 0.0
+        return required_module in set((bp or {}).get("modules") or [])
 
     @staticmethod
     def _is_return_capsule(asm, bp: dict | None) -> bool:
@@ -2071,7 +2079,7 @@ class ZeroGReturnMission:
         for aid in sorted(w.assemblies):
             asm = w.assemblies[aid]
             bp = w.blueprints.get(asm.blueprint_id) if asm.blueprint_id else None
-            if not self._is_zero_g_lab(asm, bp):
+            if not self._is_zero_g_lab(asm, bp, self._required_module(target_recipe)):
                 continue
             pol = asm.policy or {}
             if pol.get("recipe") != target_recipe or pol.get("enabled") is False:
