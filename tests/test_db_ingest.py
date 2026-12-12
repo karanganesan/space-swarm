@@ -33,6 +33,17 @@ def test_ingest_is_idempotent_and_fans_out(db):
     assert db.latest_pulse()["cash"] == 1.0
 
 
+def test_rollback_never_returns_the_previous_epochs_higher_tick(db):
+    db.ingest_packets(8, [pkt(3243, "telemetry_pulse", tick=2702, cash=200)], "ws")
+    assert db.latest_pulse()["cash"] == 200
+    db.record_epoch_reset(9, 8, 3243, 2666, "epoch_changed")
+    assert db.latest_pulse() is None
+    db.ingest_packets(9, [pkt(1, "telemetry_pulse", tick=2651, cash=100),
+                          pkt(2, "telemetry_pulse", tick=2652, cash=110)], "ws")
+    assert db.latest_pulse()["cash"] == 110
+    assert db.conn.execute("SELECT COUNT(*) FROM telemetry_pulses").fetchone()[0] == 3
+
+
 def test_epoch_reset_resets_cursor(db):
     db.ingest_packets(1, [pkt(1), pkt(2)], "ws")
     db.record_epoch_reset(2, 1, 2, 50, "epoch_changed")

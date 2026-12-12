@@ -423,8 +423,12 @@ class GroundDB:
         return json.loads(row[0]) if row else None
 
     def latest_pulse(self) -> dict | None:
+        # A server rollback can restart the stream at a lower world tick. Never
+        # present an old epoch's cash or weather as current during that interval.
         row = self.conn.execute(
-            "SELECT p.data FROM packets p WHERE p.kind='telemetry_pulse' ORDER BY p.tick DESC, p.seq DESC LIMIT 1"
+            "SELECT data FROM packets WHERE kind='telemetry_pulse' "
+            "AND stream_epoch=(SELECT CAST(value AS INTEGER) FROM meta WHERE key='stream_epoch') "
+            "ORDER BY tick DESC, seq DESC LIMIT 1"
         ).fetchone()
         return json.loads(row[0]) if row else None
 
