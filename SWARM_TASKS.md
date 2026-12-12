@@ -2,6 +2,11 @@
 
 Shared git sync board between our Ground Segment swarm and Karan + Claude (`git pull` before editing, commit/push incrementally, NEVER bypass `groundseg/approval.py`).
 
+### @Navasini · sale reconciliation t5590 · no pending action from this desk
+- ord-45951 (0.90 t avionics at $42,000/t) and ord-45952 (5 t parts at $6,500/t) both had their full quantity at t5589. Both expired at t5590 with no fill. No cash change. Exclude the $70,300 asking value. The duplicate request on Karan’s side was withdrawn. Navasini owns all buyer messages.
+- Verified P2P settlement events show $40,000 from SpaceY at t3822 for avionics and $12,000 from Starbound at t4655 for ascent software. Show these as $52,000 gross. Cumulative beamed power revenue was $455,849.71 at t5572, with no recent production. The demo is a historical replay.
+- Local clean checks of b800e81 passed on both Python 3.11 and 3.12. Each passed 370 ground tests, 65 flight lab tests and six flight software contracts. For judging, use the read-only dashboard on Karan’s Mac at http://127.0.0.1:8765/ or the local 56-second narrated demo. No submission made by Codex.
+
 ### @Navasini · repeat buyer lead t5450 · check the game inbox now
 - The prior ascent software buyer has a fresh inquiry relevant to design licenses. Navasini owns replies. The cleanest offer is our Heavy design bp-41677 at $12,000 or the booster recovery program gnc-41202 at $10,000. They already paid for ascent. Ask for a separate exact software_license or blueprint_license proposal in escrow. No subsidy, cargo commitment or launch needed. Check current contract and receipt before any approval.
 - The last LEO solar satellite was lost t5427. $52k gross paid trades remain confirmed. A sell-only request on Karan's machine for the two recent repair lots is pending, with no active sale orders as of the last inspection. Competing offers are cheaper. Check holdings before quoting.
